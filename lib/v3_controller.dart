@@ -1,3 +1,10 @@
+/// Central state coordinator for the VramDeck control plane.
+///
+/// Wires together the [BackendRegistry], [LlamaSwapAdapter], [ComfyUiAdapter],
+/// [GpuVramArbiter], [TelemetryIsolateService], and [ModelInventoryService]
+/// under a single [ChangeNotifier] observed by the UI shell.
+library;
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -11,44 +18,87 @@ import 'services/model_inventory.dart';
 import 'services/telemetry_isolate.dart';
 import 'services/vram_arbiter.dart';
 
-/// Central v3 ChangeNotifier controller (matching v2's state management pattern).
-/// Attaches to detached background servers (`llama-swap :8080`, `ComfyUI :8188`)
-/// without ever auto-loading models on startup or stopping servers on window close.
+/// Application-wide [ChangeNotifier] coordinating telemetry, backend adapters,
+/// GPU VRAM arbitration, model inventory, and cross-tab media handoffs.
+///
+/// Attaches to detached background servers (`llama-swap :8080` and
+/// `ComfyUI :8188`) without auto-loading models on startup or stopping servers
+/// when the window closes.
 class ControlPlaneController extends ChangeNotifier {
+  /// Active server endpoints and filesystem path configuration.
   final ServerConfig config;
+
+  /// Extensible registry holding all active [AiBackendAdapter] instances.
   final BackendRegistry registry = BackendRegistry();
+
+  /// Adapter managing `llama-swap` LLMs and `sd-server` image endpoints.
   late final LlamaSwapAdapter llamaSwap;
+
+  /// Adapter managing ComfyUI workflows, WebSocket previews, and VRAM release.
   late final ComfyUiAdapter comfyUi;
+
+  /// Exclusive single-GPU VRAM coordinator shared by studio and model actions.
   late final GpuVramArbiter arbiter;
+
+  /// Background isolate collecting 1 Hz Windows FFI hardware telemetry.
   final TelemetryIsolateService telemetryRunner = TelemetryIsolateService();
+
+  /// Scanner indexing local LLM and ComfyUI model directories on disk.
   final ModelInventoryService inventoryService = ModelInventoryService();
 
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _backendPollTimer;
   bool _disposed = false;
 
-  // Navigation & cross-tab handoff state
-  int activeTab = 0; // 0=Monitor, 1=Models & Backends, 2=Quick Studio, 3=Gallery
-  int studioSubTab = 0; // 0=Chat, 1=Image, 2=Video
+  /// Index of the active top-level tab (`0` Monitor, `1` Models, `2` Studio, `3` Gallery).
+  int activeTab = 0;
+
+  /// Index of the target Quick Studio sub-tab (`0` Chat, `1` Image, `2` Video).
+  int studioSubTab = 0;
+
+  /// Local image path passed during a cross-tab handoff to Quick Studio.
   String? studioHandoffImagePath;
+
+  /// Monotonically incremented counter signaling a new cross-tab handoff event.
   int studioHandoffSeq = 0;
+
+  /// Counter incremented whenever newly generated outputs should refresh the Gallery.
   int galleryRefreshToken = 0;
 
-  // Rolling telemetry series (max 60 samples = 60s window)
   static const int _maxHistory = 60;
+
+  /// Rolling 60-second window of native hardware telemetry samples.
   final List<NativeTelemetrySample> telemetryHistory = [];
+
+  /// Rolling 60-sample prompt prefill throughput history in tokens per second.
   final List<double> promptTpsHistory = [];
+
+  /// Rolling 60-sample token decode throughput history in tokens per second.
   final List<double> decodeTpsHistory = [];
+
+  /// Rolling 60-sample aggregate host CPU utilization history (`0.0` to `100.0`).
   final List<double> cpuHistory = [];
+
+  /// Unified bounded ring buffer of log lines across all backends and the arbiter.
   final List<LogEntry> logs = [];
 
-  // Inventory & UI feedback
+  /// Most recent local model directory scan result, or `null` before first scan.
   ModelInventorySnapshot? inventory;
+
+  /// Whether [rescanInventory] is currently walking local model directories.
   bool scanningInventory = false;
+
+  /// Whether [freeAllVram] is currently executing.
   bool freeingVram = false;
+
+  /// Most recent informational status message shown in the bottom footer.
   String notice = '';
+
+  /// Most recent error message shown in the bottom footer.
   String lastError = '';
 
+  /// Creates a [ControlPlaneController], optionally injecting custom [config],
+  /// [llamaSwapAdapter], or [comfyUiAdapter] instances for testing.
   ControlPlaneController({
     ServerConfig? config,
     LlamaSwapAdapter? llamaSwapAdapter,
@@ -73,11 +123,15 @@ class ControlPlaneController extends ChangeNotifier {
     );
   }
 
+  /// Most recent [NativeTelemetrySample], or `null` until the isolate ticks.
   NativeTelemetrySample? get latestTelemetry =>
       telemetryHistory.isEmpty ? null : telemetryHistory.last;
 
-  /// Connects live streams and starts the native telemetry isolate.
-  /// Never auto-loads any model on startup.
+  /// Starts the hardware telemetry isolate, attaches backend SSE/WebSocket
+  /// streams, triggers an initial disk inventory scan, and begins 2-second
+  /// metrics polling.
+  ///
+  /// Never auto-loads any AI model on startup.
   Future<void> startup() async {
     _subs.add(telemetryRunner.stream.listen((sample) {
       if (_disposed) return;
@@ -113,7 +167,7 @@ class ControlPlaneController extends ChangeNotifier {
     comfyUi.connect();
     rescanInventory();
 
-    // Lightweight periodic poll (2s) for Prometheus metrics, ComfyUI stats & queue
+    // Lightweight periodic poll (2 s) for Prometheus metrics, ComfyUI stats, and queue state.
     _backendPollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _pollBackends());
   }
 
@@ -167,6 +221,9 @@ class ControlPlaneController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Switches the active top-level navigation tab to [idx].
+  ///
+  /// Automatically bumps [galleryRefreshToken] when opening the Gallery tab.
   void setTab(int idx) {
     if (activeTab == idx) return;
     activeTab = idx;
@@ -176,23 +233,27 @@ class ControlPlaneController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Updates the footer status bar with an informational [msg] and clears [lastError].
   void setNotice(String msg) {
     notice = msg;
     lastError = '';
     notifyListeners();
   }
 
+  /// Records an error [msg] displayed prominently in the footer status bar.
   void setError(String msg) {
     lastError = msg;
     notifyListeners();
   }
 
+  /// Signals the Gallery tab to rescan output directories after a generation finishes.
   void onMediaGenerated() {
     galleryRefreshToken++;
     notifyListeners();
   }
 
-  /// 1-click cross-tab handoff: Gallery / Studio -> Quick Studio Image Edit (I2I)
+  /// Navigates to Quick Studio's Image sub-tab with [imagePath] pre-attached
+  /// for image-to-image editing.
   void sendToImageEdit(String imagePath) {
     activeTab = 2;
     studioSubTab = 1;
@@ -202,21 +263,24 @@ class ControlPlaneController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 1-click cross-tab handoff: Gallery / Studio -> Quick Studio Video (I2V)
+  /// Navigates to Quick Studio's Video sub-tab and appends [imagePath] to the
+  /// alphabetically ordered reference scene list.
   void sendToVideoI2v(String imagePath) {
     activeTab = 2;
     studioSubTab = 2;
     studioHandoffImagePath = imagePath;
     studioHandoffSeq++;
-    notice = 'Attached start image for Video (I2V)';
+    notice = 'Attached reference image to Video scenes';
     notifyListeners();
   }
 
+  /// Polls both `llama-swap` and ComfyUI immediately and updates the footer notice.
   Future<void> refreshAll() async {
     await _pollBackends();
     setNotice('Refreshed llama-swap (:8080) & ComfyUI (:8188)');
   }
 
+  /// Unloads active models across both `llama-swap` and ComfyUI via [arbiter].
   Future<void> freeAllVram() async {
     if (freeingVram) return;
     freeingVram = true;
@@ -233,6 +297,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Coordinates GPU ownership through [arbiter] and warms [modelId] on `llama-swap`.
   Future<void> loadLlamaSwapModel(String modelId) async {
     final isImg = llamaSwap.currentModels.any((m) => m.id == modelId && m.isImageModel);
     final decision = isImg
@@ -251,6 +316,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Launches the detached `llama-swap` background server.
   Future<void> startLlamaSwap() async {
     setNotice('Starting llama-swap (detached)...');
     try {
@@ -261,6 +327,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Stops and restarts the detached `llama-swap` background server.
   Future<void> restartLlamaSwap() async {
     setNotice('Restarting llama-swap...');
     try {
@@ -271,6 +338,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Unloads any currently active model on `llama-swap`.
   Future<void> unloadLlamaSwap() async {
     try {
       await llamaSwap.unloadAll();
@@ -280,6 +348,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Launches the detached ComfyUI background server.
   Future<void> startComfyUi() async {
     setNotice('Starting ComfyUI (detached)...');
     try {
@@ -290,6 +359,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Stops and restarts the detached ComfyUI background server.
   Future<void> restartComfyUi() async {
     setNotice('Restarting ComfyUI...');
     try {
@@ -300,6 +370,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Requests ComfyUI to unload cached models and release PyTorch CUDA memory.
   Future<void> unloadComfyUi() async {
     try {
       await comfyUi.unloadAll();
@@ -309,6 +380,7 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
+  /// Rescans local LLM and ComfyUI model directories on disk.
   Future<void> rescanInventory() async {
     if (scanningInventory) return;
     scanningInventory = true;
@@ -323,7 +395,8 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
-  /// Watches `llama-swap` `/api/events` SSE stream briefly to confirm hot-reload after saving YAML.
+  /// Waits up to [timeout] for a `modelStatus` or `uiConfig` SSE event confirming
+  /// that `llama-swap` hot-reloaded after saving `llama-swap-config.yaml`.
   Future<bool> awaitLlamaSwapHotReload({Duration timeout = const Duration(seconds: 4)}) async {
     try {
       await llamaSwap.sseEventTypeStream
@@ -337,7 +410,9 @@ class ControlPlaneController extends ChangeNotifier {
     }
   }
 
-  /// Closing the Flutter v3 window NEVER stops `llama-swap` or `ComfyUI` background services.
+  /// Releases client subscriptions, HTTP clients, and the telemetry isolate.
+  ///
+  /// Deliberately never stops detached `llama-swap` or ComfyUI background services.
   @override
   void dispose() {
     _disposed = true;

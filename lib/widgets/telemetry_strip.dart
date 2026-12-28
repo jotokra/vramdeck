@@ -1,17 +1,37 @@
+/// Persistent top telemetry header strip displayed across all VramDeck tabs.
+library;
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../theme.dart';
 
+/// Compact live status bar surfacing GPU VRAM/temperature/power, DDR5 RAM and
+/// commit headroom, active GPU owner badge, backend health indicators, and a
+/// global **Free All VRAM** button.
 class PersistentTelemetryStrip extends StatelessWidget {
+  /// Latest 1 Hz native hardware telemetry sample, or `null` while initializing.
   final NativeTelemetrySample? telemetry;
+
+  /// Human-readable GPU ownership label from the VRAM arbiter.
   final String gpuOwnerLabel;
+
+  /// Whether `llama-swap` (`:8080`) is currently reachable.
   final bool llamaSwapOnline;
+
+  /// Whether ComfyUI (`:8188`) is currently reachable.
   final bool comfyOnline;
+
+  /// Whether a global VRAM release is currently in progress.
   final bool freeingVram;
+
+  /// Callback invoked when the user clicks **Free All VRAM**.
   final VoidCallback onFreeAllVram;
+
+  /// Callback invoked when the user clicks the manual refresh icon.
   final VoidCallback onRefreshAll;
 
+  /// Creates a [PersistentTelemetryStrip].
   const PersistentTelemetryStrip({
     super.key,
     required this.telemetry,

@@ -1,3 +1,8 @@
+/// Comment-preserving `llama-swap-config.yaml` preset editing, agent harness
+/// synchronization (`pi`, `Mistral Vibe`, `Goose`), unified line diffs, and
+/// timestamped `.bak` backup persistence.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,14 +11,27 @@ import 'package:yaml/yaml.dart';
 import '../parsers.dart';
 import 'local_ai_paths.dart';
 
+/// Structured representation of a model preset block inside `llama-swap-config.yaml`.
 class LlamaSwapPreset {
+  /// Unique YAML key under `models:` (also exposed via `/v1/models`).
   final String id;
+
+  /// Optional list of alias model names routed to this preset.
   final List<String> aliases;
+
+  /// Shell command line (`cmd: >-`) executed by `llama-swap` to spawn the model.
   final String cmd;
+
+  /// Idle unload timeout in seconds (`ttl:`).
   final int ttl;
+
+  /// Graceful shutdown grace period in seconds (`unloadTimeout:`).
   final int unloadTimeout;
+
+  /// Optional health probe path (e.g. `/v1/models` for `sd-server` presets).
   final String checkEndpoint;
 
+  /// Creates a [LlamaSwapPreset].
   const LlamaSwapPreset({
     required this.id,
     this.aliases = const [],
@@ -23,19 +41,35 @@ class LlamaSwapPreset {
     this.checkEndpoint = '',
   });
 
+  /// Whether this preset runs an image generator (`sd-server`) rather than an LLM.
   bool get isImageModel =>
       isLikelyImageModelId(id) ||
       cmd.contains('sd-server') ||
       cmd.contains(r'${sd_server}') ||
       checkEndpoint == '/v1/models';
 
+  /// Extracted `--reasoning-effort` flag value, or empty if absent.
   String get reasoningEffort => _extractFlag(cmd, '--reasoning-effort') ?? '';
-  String get moeCacheCpuShare => _extractFlag(cmd, '--moe-cache-cpu-share') ?? '';
-  int get contextLength => int.tryParse(_extractFlag(cmd, '-c') ?? '') ?? 131072;
-  double get temperature => double.tryParse(_extractFlag(cmd, '--temp') ?? '') ?? 1.0;
-  double get minP => double.tryParse(_extractFlag(cmd, '--min-p') ?? '') ?? 0.005;
-  bool get hasMetricsFlag => cmd.contains('--metrics') || cmd.contains('mistral5_base_args') || cmd.contains('mistral5_uncensored_args');
 
+  /// Extracted `--moe-cache-cpu-share` flag value, or empty if absent.
+  String get moeCacheCpuShare => _extractFlag(cmd, '--moe-cache-cpu-share') ?? '';
+
+  /// Parsed context window size from `-c`, defaulting to `131072`.
+  int get contextLength => int.tryParse(_extractFlag(cmd, '-c') ?? '') ?? 131072;
+
+  /// Parsed sampling temperature from `--temp`, defaulting to `1.0`.
+  double get temperature => double.tryParse(_extractFlag(cmd, '--temp') ?? '') ?? 1.0;
+
+  /// Parsed min-p threshold from `--min-p`, defaulting to `0.005`.
+  double get minP => double.tryParse(_extractFlag(cmd, '--min-p') ?? '') ?? 0.005;
+
+  /// Whether `--metrics` is enabled directly or inherited via common arg macros.
+  bool get hasMetricsFlag =>
+      cmd.contains('--metrics') ||
+      cmd.contains('mistral5_base_args') ||
+      cmd.contains('mistral5_uncensored_args');
+
+  /// Returns a copy of this preset with selected fields overridden.
   LlamaSwapPreset copyWith({
     String? id,
     List<String>? aliases,
@@ -59,7 +93,9 @@ class LlamaSwapPreset {
     return m?.group(1);
   }
 
-  /// Applies or updates a CLI flag cleanly inside [cmd].
+  /// Inserts, replaces, or removes a CLI key-value [flag] inside [cmd].
+  ///
+  /// Passing `null` or an empty [value] removes the flag cleanly.
   static String setFlagInCmd(String cmd, String flag, String? value) {
     final normalized = cmd.replaceAll(RegExp(r'\s+'), ' ').trim();
     final rx = RegExp('(?:^|\\s)${RegExp.escape(flag)}\\s+[^\\s]+');
@@ -75,6 +111,7 @@ class LlamaSwapPreset {
     return '$normalized $flag ${value.trim()}'.trim();
   }
 
+  /// Toggles a standalone boolean CLI [flag] inside [cmd] according to [enabled].
   static String setBooleanFlagInCmd(String cmd, String flag, bool enabled) {
     final normalized = cmd.replaceAll(RegExp(r'\s+'), ' ').trim();
     final rx = RegExp('(?:^|\\s)${RegExp.escape(flag)}(?=\\s|\$)');
@@ -86,22 +123,48 @@ class LlamaSwapPreset {
   }
 }
 
-enum DiffLineKind { context, added, removed }
+/// Classification of a single line inside a [FileDiffPreview].
+enum DiffLineKind {
+  /// Unchanged context line surrounding an edit.
+  context,
 
+  /// Line present only in the updated file (`+`).
+  added,
+
+  /// Line removed from the original file (`-`).
+  removed,
+}
+
+/// Single diff entry rendered in VramDeck's confirmation modal.
 class DiffLine {
+  /// Whether this line was added, removed, or retained as context.
   final DiffLineKind kind;
+
+  /// Raw line text without the leading `+`/`-` prefix.
   final String text;
 
+  /// Creates a [DiffLine].
   const DiffLine(this.kind, this.text);
 }
 
+/// Pending file modification preview displayed before creating backups and saving.
 class FileDiffPreview {
+  /// Friendly display label for the target config file.
   final String label;
+
+  /// Absolute path to the file on disk.
   final String filePath;
+
+  /// Exact file contents prior to modification.
   final String originalContent;
+
+  /// Proposed file contents to write upon user confirmation.
   final String updatedContent;
+
+  /// Compact unified diff lines highlighting every change with context.
   final List<DiffLine> diffLines;
 
+  /// Creates a [FileDiffPreview].
   const FileDiffPreview({
     required this.label,
     required this.filePath,
@@ -110,15 +173,29 @@ class FileDiffPreview {
     required this.diffLines,
   });
 
+  /// Whether [updatedContent] differs from [originalContent].
   bool get hasChanges => originalContent != updatedContent;
+
+  /// Count of added lines in [diffLines].
   int get addedCount => diffLines.where((l) => l.kind == DiffLineKind.added).length;
+
+  /// Count of removed lines in [diffLines].
   int get removedCount => diffLines.where((l) => l.kind == DiffLineKind.removed).length;
 }
 
+/// Parses and surgically updates `llama-swap-config.yaml` and keeps external
+/// coding agent harnesses (`pi`, `Mistral Vibe`, and `Goose`) synchronized.
 class HarnessSyncService {
+  /// Default path to `llama-swap-config.yaml`.
   static String get defaultYamlPath => LocalAiPaths.llamaSwapConfig;
+
+  /// Default path to `pi`'s `models.json`.
   static String get defaultPiModelsPath => LocalAiPaths.piModelsPath;
+
+  /// Default path to Mistral Vibe's `config.toml`.
   static String get defaultVibeConfigPath => LocalAiPaths.vibeConfigPath;
+
+  /// Default path to Block Goose's `custom_llama_swap.json`.
   static String get defaultGooseProviderPath => LocalAiPaths.gooseProviderPath;
 
   /// Parses model presets from `llama-swap-config.yaml`.

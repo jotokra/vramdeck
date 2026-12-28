@@ -1,12 +1,26 @@
-/// Video visual style preset fed as its own dedicated ComfyUI prompt node
-/// (`PrimitiveStringMultiline` -> `StringConcatenate`) so the user's scene prompt
-/// combines seamlessly with a rich, natural-language cinematographic theme.
+/// ComfyUI API prompt graph builders and cinematographic video style presets
+/// for Qwen-Image 2.1 Omni v0.2, LTX-2.5 (single-scene and multi-scene), and
+/// Wan 2.2 I2V workflows.
+library;
+
+/// Visual theme preset wired into ComfyUI workflows as a dedicated
+/// `PrimitiveStringMultiline` style node concatenated with the user's prompt.
 class VideoStylePreset {
+  /// Stable preset identifier (`none`, `anime`, `real`, `cyberpunk`,
+  /// `medieval`, `horror`, or `fantasy`).
   final String id;
+
+  /// Full display label shown in workflow node titles and tooltips.
   final String label;
+
+  /// Compact chip label rendered in Quick Studio's style selector.
   final String shortTag;
+
+  /// Natural-language cinematographic description injected into the ComfyUI
+  /// `style_prompt` node when selected.
   final String prompt;
 
+  /// Creates a [VideoStylePreset].
   const VideoStylePreset({
     required this.id,
     required this.label,
@@ -14,6 +28,7 @@ class VideoStylePreset {
     required this.prompt,
   });
 
+  /// Sentinel preset that passes only the user's raw prompt without a style node.
   static const VideoStylePreset none = VideoStylePreset(
     id: 'none',
     label: 'None (Raw Prompt)',
@@ -21,6 +36,7 @@ class VideoStylePreset {
     prompt: '',
   );
 
+  /// All built-in video style presets ordered for UI display.
   static const List<VideoStylePreset> all = [
     none,
     VideoStylePreset(
@@ -84,6 +100,7 @@ class VideoStylePreset {
     ),
   ];
 
+  /// Returns the built-in [VideoStylePreset] matching [id], falling back to [none].
   static VideoStylePreset byId(String id) {
     return all.firstWhere((s) => s.id == id, orElse: () => none);
   }

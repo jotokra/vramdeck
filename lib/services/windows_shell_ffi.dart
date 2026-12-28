@@ -1,3 +1,10 @@
+/// Pure `dart:ffi` Windows Shell and Common Dialog integration (`shell32.dll`
+/// and `comdlg32.dll`).
+///
+/// Launches media files, browser URLs, File Explorer highlights, and native
+/// multi-select file dialogs without spawning `cmd.exe` or PowerShell windows.
+library;
+
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -249,6 +256,8 @@ class WindowsShell {
     return unique;
   }
 
+  /// Compares [a] and [b] case-insensitively using natural alphanumeric order
+  /// so embedded numbers sort numerically (`scene_2` before `scene_10`).
   static int compareNaturally(String a, String b) {
     final rx = RegExp(r'(\d+|\D+)');
     final ta = rx.allMatches(a.toLowerCase()).map((m) => m.group(0)!).toList();

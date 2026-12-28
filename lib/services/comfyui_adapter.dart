@@ -1,3 +1,8 @@
+/// [AiBackendAdapter] implementation for ComfyUI (`:8188`), handling system
+/// stats polling, workflow queueing, multipart image uploads, WebSocket step
+/// progress and binary latent previews, log tailing, and VRAM eviction.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -12,11 +17,18 @@ import '../parsers.dart';
 import 'backend_adapter.dart';
 import 'local_ai_paths.dart';
 
+/// Generated output file reference extracted from ComfyUI `/api/history/<id>`.
 class ComfyPromptOutput {
+  /// Output filename written by `SaveImage` or `SaveVideo`.
   final String filename;
+
+  /// Relative subdirectory beneath ComfyUI's output folder (e.g. `video`).
   final String subfolder;
+
+  /// ComfyUI output storage category (typically `output` or `temp`).
   final String type;
 
+  /// Creates a [ComfyPromptOutput] descriptor.
   const ComfyPromptOutput({
     required this.filename,
     this.subfolder = '',
@@ -24,14 +36,25 @@ class ComfyPromptOutput {
   });
 }
 
+/// First-class [AiBackendAdapter] attaching to a detached ComfyUI server.
 class ComfyUiAdapter extends AiBackendAdapter {
+  /// Windowless VBScript launcher used to start ComfyUI detached.
   static String get hiddenVbs => LocalAiPaths.hiddenVbsLauncher;
+
+  /// PowerShell background startup script invoked by [startService].
   static String get startBgScript => LocalAiPaths.startComfyUiScript;
+
+  /// Primary ComfyUI stdout log file written by the background launcher.
   static String get logFilePath => LocalAiPaths.comfyLogPrimary;
+
+  /// Fallback log file written directly by ComfyUI when launched interactively.
   static String get fallbackLogFilePath => LocalAiPaths.comfyLogFallback;
 
   ServerConfig _config;
   final http.Client _http;
+
+  /// Random session identifier sent with `/api/prompt` and `/ws?clientId=` so
+  /// ComfyUI routes progress and preview frames back to this client.
   final String clientId;
   bool _disposed = false;
   WebSocketChannel? _ws;
@@ -51,6 +74,7 @@ class ComfyUiAdapter extends AiBackendAdapter {
   ComfyExecutionProgress _progress = const ComfyExecutionProgress();
   List<String> _loadedModels = const [];
 
+  /// Creates a [ComfyUiAdapter] targeting [config] using an optional HTTP [client].
   ComfyUiAdapter({ServerConfig config = const ServerConfig(), http.Client? client})
       : _config = config,
         _http = client ?? http.Client(),
@@ -84,26 +108,39 @@ class ComfyUiAdapter extends AiBackendAdapter {
   @override
   Stream<LogEntry> get logStream => _logCtrl.stream;
 
+  /// Broadcast stream emitting live [ComfyExecutionProgress] snapshots and
+  /// decoded binary latent preview frames.
   Stream<ComfyExecutionProgress> get progressStream => _progressCtrl.stream;
+
+  /// Broadcast stream emitting prompt UUIDs as soon as execution finishes.
   Stream<String> get promptCompletedStream => _completedCtrl.stream;
 
   @override
   BackendHealth get currentHealth => _health;
   @override
   List<String> get currentLoadedModels => _loadedModels;
+
+  /// Most recent [ComfySystemStats] returned by `/api/system_stats`.
   ComfySystemStats get systemStats => _stats;
+
+  /// Most recent [ComfyExecutionProgress] state.
   ComfyExecutionProgress get progress => _progress;
 
+  /// Replaces the target [ServerConfig] used for subsequent requests.
   void updateConfig(ServerConfig config) {
     _config = config;
   }
 
+  /// Connects the auto-reconnecting WebSocket listener, starts log file
+  /// tailing, and performs an initial status poll.
   void connect() {
     _connectWebSocket();
     _startLogTail();
     pollState();
   }
 
+  /// Polls `/api/system_stats` and `/api/queue` in parallel and updates cached
+  /// health, queue counts, and PyTorch VRAM state.
   Future<ComfySystemStats> pollState() async {
     if (_disposed) return _stats;
     final sw = Stopwatch()..start();
@@ -193,11 +230,18 @@ class ComfyUiAdapter extends AiBackendAdapter {
     await pollState();
   }
 
+  /// Requests immediate cancellation of the currently running ComfyUI workflow
+  /// via `POST /api/interrupt`.
   Future<void> interrupt() async {
     await _http.post(Uri.parse('$baseUrl/api/interrupt')).timeout(const Duration(seconds: 5));
     await pollState();
   }
 
+  /// Submits a ComfyUI API workflow [promptGraph] via `POST /api/prompt` and
+  /// returns the assigned `prompt_id`.
+  ///
+  /// Throws an [Exception] if ComfyUI rejects the graph with an HTTP error or
+  /// omits `prompt_id`.
   Future<String> queuePrompt(Map<String, dynamic> promptGraph) async {
     final resp = await _http
         .post(
@@ -223,7 +267,8 @@ class ComfyUiAdapter extends AiBackendAdapter {
     return promptId;
   }
 
-  /// Uploads a local image file to ComfyUI's input folder (`POST /api/upload/image`).
+  /// Uploads a local image [file] to ComfyUI's input directory via multipart
+  /// `POST /api/upload/image` and returns the registered input filename.
   Future<String> uploadImage(File file) async {
     final req = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/upload/image'));
     req.fields['overwrite'] = 'true';
@@ -241,7 +286,11 @@ class ComfyUiAdapter extends AiBackendAdapter {
     return name;
   }
 
-  /// Waits for a queued prompt ID to finish and returns its generated output files.
+  /// Polls `/api/history/<promptId>` until execution finishes or [timeout]
+  /// expires, returning every generated image, video, or audio output file.
+  ///
+  /// Throws an [Exception] if ComfyUI records an execution error, or a
+  /// [TimeoutException] if [timeout] elapses first.
   Future<List<ComfyPromptOutput>> waitForPromptOutputs(
     String promptId, {
     Duration timeout = const Duration(minutes: 15),

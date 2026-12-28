@@ -1,3 +1,7 @@
+/// Hugging Face Hub search client and cancellable `hf_xet` downloader using
+/// zero-duplicate staging and atomic `os.replace` moves.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,12 +11,21 @@ import 'package:path/path.dart' as p;
 
 import 'local_ai_paths.dart';
 
+/// Summary entry returned by the Hugging Face `/api/models` search endpoint.
 class HfRepoSummary {
+  /// Repository slug (`owner/repo`).
   final String id;
+
+  /// Cumulative download count reported by Hugging Face.
   final int downloads;
+
+  /// Community like count reported by Hugging Face.
   final int likes;
+
+  /// Optional task pipeline tag (e.g. `text-generation`, `text-to-video`).
   final String pipelineTag;
 
+  /// Creates an [HfRepoSummary].
   const HfRepoSummary({
     required this.id,
     this.downloads = 0,
@@ -21,25 +34,49 @@ class HfRepoSummary {
   });
 }
 
+/// File entry inside a Hugging Face repository with exact LFS or blob byte size.
 class HfRepoFile {
+  /// Repository-relative file path (`rfilename`).
   final String filename;
+
+  /// Exact file size in bytes.
   final int sizeBytes;
 
+  /// Creates an [HfRepoFile].
   const HfRepoFile({required this.filename, this.sizeBytes = 0});
 
+  /// File size converted to GiB.
   double get sizeGiB => sizeBytes / (1024.0 * 1024.0 * 1024.0);
 }
 
+/// Live progress update streamed from the `hf_xet` Python download worker.
 class HfDownloadProgress {
+  /// Source Hugging Face repository slug (`owner/repo`).
   final String repoId;
+
+  /// Repository-relative filename being downloaded.
   final String filename;
+
+  /// Final destination path where the file will be moved upon completion.
   final String destPath;
+
+  /// Bytes written to the staging directory so far.
   final int downloadedBytes;
+
+  /// Expected total file size in bytes.
   final int totalBytes;
+
+  /// Instantaneous download throughput in MB/s.
   final double speedMBps;
-  final String status; // 'starting' | 'downloading' | 'moving' | 'done' | 'cancelled' | 'error'
+
+  /// Lifecycle status (`starting`, `downloading`, `moving`, `done`,
+  /// `cancelled`, or `error`).
+  final String status;
+
+  /// Optional status detail or error description.
   final String message;
 
+  /// Creates an [HfDownloadProgress] snapshot.
   const HfDownloadProgress({
     required this.repoId,
     required this.filename,
@@ -51,28 +88,41 @@ class HfDownloadProgress {
     this.message = '',
   });
 
+  /// Normalized completion ratio (`0.0` to `1.0`).
   double get fraction => totalBytes > 0 ? (downloadedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
 }
 
+/// Cancellation handle for an active [HfDownloaderService.startDownload] job.
 class HfDownloadHandle {
   final Process _process;
   bool _cancelled = false;
 
+  /// Wraps the running Python download subprocess [_process].
   HfDownloadHandle(this._process);
 
+  /// Whether [cancel] has been invoked on this download.
   bool get cancelled => _cancelled;
 
+  /// Terminates the underlying `hf_xet` Python subprocess immediately.
   void cancel() {
     _cancelled = true;
     _process.kill(ProcessSignal.sigkill);
   }
 }
 
+/// Queries the Hugging Face Hub REST API and downloads model files via the
+/// local Python virtual environment with `HF_XET_HIGH_PERFORMANCE=1`.
 class HfDownloaderService {
+  /// Path to the dedicated Python executable with `huggingface_hub` and `hf_xet`.
   static String get pythonExe => LocalAiPaths.hfVenvPython;
+
+  /// Hugging Face cache root exported via `HF_HOME`.
   static String get hfHome => LocalAiPaths.hfHomeDir;
+
+  /// Temporary staging folder used prior to atomic `os.replace`.
   static String get stageDir => LocalAiPaths.hfStageDir;
 
+  /// Mapping of UI destination labels to local model category directories.
   static Map<String, String> get targetCategories => {
         'LLM (models/<repo>)': LocalAiPaths.llmModelsDir,
         'ComfyUI UNet / Diffusion': p.join(LocalAiPaths.comfyModelsDir, 'unet'),
@@ -83,8 +133,11 @@ class HfDownloaderService {
 
   final http.Client _http;
 
+  /// Creates an [HfDownloaderService] with an optional HTTP [client].
   HfDownloaderService({http.Client? client}) : _http = client ?? http.Client();
 
+  /// Searches Hugging Face repositories matching [query], ordered by downloads
+  /// descending and capped at [limit] entries.
   Future<List<HfRepoSummary>> searchModels(String query, {int limit = 20}) async {
     final uri = Uri.https('huggingface.co', '/api/models', {
       'search': query.trim(),
@@ -113,6 +166,8 @@ class HfDownloaderService {
     return out;
   }
 
+  /// Lists all files inside [repoId] along with exact blob/LFS sizes, sorted
+  /// largest-first.
   Future<List<HfRepoFile>> listRepoFiles(String repoId) async {
     final encoded = repoId.split('/').map(Uri.encodeComponent).join('/');
     final uri = Uri.parse('https://huggingface.co/api/models/$encoded?blobs=true');
@@ -287,6 +342,7 @@ except Exception as exc:
     return handle;
   }
 
+  /// Closes the underlying HTTP client.
   void dispose() {
     _http.close();
   }

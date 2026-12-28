@@ -1,17 +1,34 @@
+/// Filesystem scanner indexing local LLM and ComfyUI model checkpoints on disk.
+library;
+
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
 import 'local_ai_paths.dart';
 
+/// Metadata for a single local model checkpoint discovered by [ModelInventoryService].
 class LocalModelFile {
+  /// File basename including extension.
   final String name;
+
+  /// Absolute path to the model file on disk.
   final String path;
-  final String category; // 'LLM' | 'unet' | 'text_encoders' | 'vae' | 'loras' | 'latent_upscale_models'
+
+  /// Logical model bucket (`LLM`, `unet`, `text_encoders`, `vae`, `loras`, or
+  /// `latent_upscale_models`).
+  final String category;
+
+  /// Relative subdirectory path inside [category], or empty when directly in root.
   final String subfolder;
+
+  /// File size on disk in bytes.
   final int sizeBytes;
+
+  /// Last modification timestamp of the file.
   final DateTime modifiedAt;
 
+  /// Creates a [LocalModelFile] entry.
   const LocalModelFile({
     required this.name,
     required this.path,
@@ -21,16 +38,29 @@ class LocalModelFile {
     required this.modifiedAt,
   });
 
+  /// Whether this file uses the `.gguf` container format and can be inspected
+  /// with the pure-Dart GGUF header parser.
   bool get isGguf => name.toLowerCase().endsWith('.gguf');
+
+  /// File size converted to GiB.
   double get sizeGiB => sizeBytes / (1024.0 * 1024.0 * 1024.0);
 }
 
+/// Aggregated result of a full local model directory scan.
 class ModelInventorySnapshot {
+  /// Discovered model files sorted largest-first.
   final List<LocalModelFile> files;
+
+  /// Cumulative bytes on disk keyed by model category.
   final Map<String, int> categoryBytes;
+
+  /// Combined disk footprint of all indexed model files in bytes.
   final int totalBytes;
+
+  /// Timestamp when the scan completed.
   final DateTime scannedAt;
 
+  /// Creates a [ModelInventorySnapshot].
   const ModelInventorySnapshot({
     this.files = const [],
     this.categoryBytes = const {},
@@ -39,9 +69,16 @@ class ModelInventorySnapshot {
   });
 }
 
+/// Walks local LLM and ComfyUI model directories to build a unified
+/// [ModelInventorySnapshot] with per-category disk totals.
 class ModelInventoryService {
+  /// Default root directory scanned for LLM weights.
   static String get llmRoot => LocalAiPaths.llmModelsDir;
+
+  /// Default ComfyUI models directory containing category subfolders.
   static String get comfyModelsRoot => LocalAiPaths.comfyModelsDir;
+
+  /// ComfyUI model subdirectories scanned under [comfyModelsRoot].
   static const List<String> comfySubdirs = [
     'unet',
     'text_encoders',
@@ -52,6 +89,9 @@ class ModelInventoryService {
 
   static const Set<String> _modelExts = {'.gguf', '.safetensors', '.ckpt', '.pt', '.pth', '.bin'};
 
+  /// Scans [llmDirectory] (skipping cache directories `huggingface` and
+  /// `llama_cache`) and every subfolder listed in [comfySubdirs] under
+  /// [comfyModelsDirectory].
   Future<ModelInventorySnapshot> scan({
     String? llmDirectory,
     String? comfyModelsDirectory,

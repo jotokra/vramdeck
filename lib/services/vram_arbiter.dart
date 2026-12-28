@@ -1,3 +1,8 @@
+/// Exclusive single-GPU VRAM arbitration state machine coordinating `llama-swap`
+/// LLMs, `sd-server`, and ComfyUI workflows without OOM crashes or interrupting
+/// active generations.
+library;
+
 import 'dart:async';
 
 import '../models.dart';
@@ -6,19 +11,37 @@ import 'backend_adapter.dart';
 import 'comfyui_adapter.dart';
 import 'llama_swap_adapter.dart';
 
+/// Current GPU VRAM ownership state tracked by [GpuVramArbiter].
 enum ArbiterState {
+  /// No AI backend currently holds significant GPU VRAM.
   idle,
+
+  /// An LLM preset is loaded inside `llama-swap`.
   llmLoaded,
+
+  /// An `sd-server` image model is loaded inside `llama-swap`.
   sdServerLoaded,
+
+  /// ComfyUI is actively executing or caching weights in PyTorch VRAM.
   comfyUiLoaded,
+
+  /// An automatic unload/free handoff is currently in progress.
   transitioning,
 }
 
+/// Outcome returned by [GpuVramArbiter] before starting a GPU-bound job.
 class ArbiterDecision {
+  /// Whether the caller may safely proceed with GPU execution.
   final bool allowed;
+
+  /// Whether execution was blocked specifically because another backend is
+  /// actively streaming tokens or rendering a workflow.
   final bool busyBlocked;
+
+  /// Human-readable explanation shown in warnings and arbiter logs.
   final String message;
 
+  /// Creates an [ArbiterDecision].
   const ArbiterDecision({
     required this.allowed,
     this.busyBlocked = false,
@@ -26,23 +49,40 @@ class ArbiterDecision {
   });
 }
 
-/// Narrow abstraction for llama-swap operations used by [GpuVramArbiter] so unit
-/// tests can exercise every state transition deterministically without sockets.
+/// Narrow `llama-swap` port consumed by [GpuVramArbiter].
+///
+/// Abstracted away from HTTP sockets so unit tests can verify every state
+/// transition deterministically.
 abstract class LlamaSwapArbiterPort {
+  /// Fetches model IDs currently running on `llama-swap` (`GET /running`).
   Future<List<String>> fetchRunningModels();
+
+  /// Queries upstream slot status (`GET /upstream/<modelId>/slots`) to detect
+  /// active token generation before eviction.
   Future<List<LlamaSlotInfo>> fetchSlots(String modelId);
+
+  /// Unloads all active models on `llama-swap` (`POST /api/models/unload`).
   Future<void> unloadAll();
 }
 
-/// Narrow abstraction for ComfyUI operations used by [GpuVramArbiter].
+/// Narrow ComfyUI port consumed by [GpuVramArbiter].
 abstract class ComfyUiArbiterPort {
+  /// Checks whether ComfyUI's `queue_running` list is non-empty.
   Future<bool> isBusy();
+
+  /// Polls ComfyUI's `/api/system_stats` to inspect cached PyTorch VRAM.
   Future<ComfySystemStats> fetchSystemStats();
+
+  /// Frees ComfyUI models and CUDA cache (`POST /api/free`).
   Future<void> unloadAll();
 }
 
+/// Live HTTP-backed [LlamaSwapArbiterPort] delegating to [LlamaSwapAdapter].
 class LiveLlamaSwapArbiterPort implements LlamaSwapArbiterPort {
+  /// Underlying `llama-swap` backend adapter.
   final LlamaSwapAdapter adapter;
+
+  /// Wraps [adapter] as a [LlamaSwapArbiterPort].
   LiveLlamaSwapArbiterPort(this.adapter);
 
   @override
@@ -55,8 +95,12 @@ class LiveLlamaSwapArbiterPort implements LlamaSwapArbiterPort {
   Future<void> unloadAll() => adapter.unloadAll();
 }
 
+/// Live HTTP-backed [ComfyUiArbiterPort] delegating to [ComfyUiAdapter].
 class LiveComfyUiArbiterPort implements ComfyUiArbiterPort {
+  /// Underlying ComfyUI backend adapter.
   final ComfyUiAdapter adapter;
+
+  /// Wraps [adapter] as a [ComfyUiArbiterPort].
   LiveComfyUiArbiterPort(this.adapter);
 
   @override
@@ -69,14 +113,32 @@ class LiveComfyUiArbiterPort implements ComfyUiArbiterPort {
   Future<void> unloadAll() => adapter.unloadAll();
 }
 
-/// Coordinates exclusive 16 GB RTX 4080 SUPER VRAM ownership across llama-swap
-/// LLMs (~15 GB), sd-server (~10 GB), and ComfyUI (~13.4 GB for LTX-2.5).
+/// Coordinates exclusive single-GPU VRAM ownership across `llama-swap` LLMs,
+/// `sd-server`, and ComfyUI.
+///
+/// Enforces two safety invariants:
+/// 1. Never evict an actively streaming LLM slot (`is_processing == true`) or
+///    an actively rendering ComfyUI queue entry.
+/// 2. Automatically unload an idle conflicting backend and wait for VRAM
+///    release before allowing a new workload to allocate GPU memory.
 class GpuVramArbiter {
+  /// Port used to inspect and unload `llama-swap` models.
   final LlamaSwapArbiterPort llamaSwap;
+
+  /// Port used to inspect and free ComfyUI PyTorch VRAM.
   final ComfyUiArbiterPort comfyUi;
+
+  /// Callback returning current NVML total VRAM usage in GiB (or `0.0` when
+  /// NVML is unavailable).
   final double Function() getNvmlVramUsedGiB;
+
+  /// Interval between VRAM release confirmation polls.
   final Duration pollInterval;
+
+  /// Maximum duration to wait for an unloaded backend to release VRAM.
   final Duration unloadTimeout;
+
+  /// NVML VRAM threshold in GiB below which an unload is considered settled.
   final double vramFreeThresholdGiB;
 
   final _stateCtrl = StreamController<ArbiterState>.broadcast();
@@ -86,6 +148,7 @@ class GpuVramArbiter {
   String _ownerLabel = 'Idle (0 models)';
   String _statusDetail = '';
 
+  /// Creates a [GpuVramArbiter] coordinating [llamaSwap] and [comfyUi].
   GpuVramArbiter({
     required this.llamaSwap,
     required this.comfyUi,
@@ -95,10 +158,19 @@ class GpuVramArbiter {
     this.vramFreeThresholdGiB = 6.0,
   });
 
+  /// Current [ArbiterState] of the GPU state machine.
   ArbiterState get state => _state;
+
+  /// Short label displayed in the header strip badge (e.g. `LLM: mistral-5-nano`).
   String get ownerLabel => _ownerLabel;
+
+  /// Transient progress description emitted during a VRAM handoff transition.
   String get statusDetail => _statusDetail;
+
+  /// Broadcast stream emitting state transitions.
   Stream<ArbiterState> get stateStream => _stateCtrl.stream;
+
+  /// Broadcast stream emitting structured arbiter audit log lines.
   Stream<LogEntry> get logStream => _logCtrl.stream;
 
   void _setState(ArbiterState next, {String? ownerLabel, String? detail}) {
@@ -343,6 +415,7 @@ class GpuVramArbiter {
     }
   }
 
+  /// Releases internal broadcast stream controllers.
   void dispose() {
     _stateCtrl.close();
     _logCtrl.close();

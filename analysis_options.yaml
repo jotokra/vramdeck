@@ -12,6 +12,7 @@ analyzer:
 
 linter:
   rules:
+    comment_references: true
     prefer_const_constructors: true
     prefer_final_locals: true
     avoid_print: true

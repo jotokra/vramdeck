@@ -1,3 +1,8 @@
+/// Quick Studio workspace providing streaming LLM Chat, Image (T2I/I2I), and
+/// Multi-Scene Video generation with dedicated ComfyUI style prompt nodes,
+/// all coordinated through [GpuVramArbiter].
+library;
+
 import 'dart:io';
 import 'dart:math';
 
@@ -14,20 +19,45 @@ import '../services/vram_arbiter.dart';
 import '../services/windows_shell_ffi.dart';
 import '../theme.dart';
 
+/// Multi-modal generation studio hosting `Chat`, `Image`, and `Video` sub-tabs.
 class QuickStudioTab extends StatefulWidget {
+  /// Target sub-tab index (`0` Chat, `1` Image, `2` Video) selected on handoff.
   final int initialSubTab;
+
+  /// Optional image path forwarded from Gallery or Image generation for I2I/I2V.
   final String? handoffImagePath;
+
+  /// Sequence counter incremented on every cross-tab handoff event.
   final int handoffSeq;
+
+  /// Configured `llama-swap` model catalog used to populate LLM selectors.
   final List<ModelInfo> configuredModels;
+
+  /// Adapter used for streaming OpenAI chat and `sd-server` image generation.
   final LlamaSwapAdapter llamaSwap;
+
+  /// Adapter used for ComfyUI image/video queueing and multipart uploads.
   final ComfyUiAdapter comfyUi;
+
+  /// Centralized GPU VRAM arbiter invoked before every generation call.
   final GpuVramArbiter arbiter;
+
+  /// Live ComfyUI step progress displayed during active image/video renders.
   final ComfyExecutionProgress comfyProgress;
+
+  /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
+
+  /// Callback notifying the parent shell that a new image or video was saved.
   final VoidCallback onMediaGenerated;
+
+  /// Callback forwarding an image into the Video multi-scene list.
   final void Function(String imagePath) onSendToVideoI2v;
+
+  /// Callback forwarding an image into the Image sub-tab as an I2I reference.
   final void Function(String imagePath) onSendToImageEdit;
 
+  /// Creates the [QuickStudioTab].
   const QuickStudioTab({
     super.key,
     required this.initialSubTab,

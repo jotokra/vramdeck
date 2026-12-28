@@ -1,3 +1,9 @@
+/// [AiBackendAdapter] implementation for `llama-swap` (`:8080`), supporting
+/// real-time SSE events, upstream `llama-server` Prometheus metrics and slot
+/// inspection, streaming OpenAI chat with separated reasoning content, and
+/// `sd-server` image generation.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,14 +15,27 @@ import '../parsers.dart';
 import 'backend_adapter.dart';
 import 'local_ai_paths.dart';
 
+/// Incremental token chunk emitted by [LlamaSwapAdapter.streamChat].
 class ChatStreamDelta {
+  /// Visible response text delta (`choices[0].delta.content`).
   final String contentDelta;
+
+  /// Chain-of-thought reasoning delta (`choices[0].delta.reasoning_content`).
   final String reasoningDelta;
+
+  /// Prompt evaluation throughput in tokens per second when reported.
   final double promptPerSec;
+
+  /// Decode generation throughput in tokens per second when reported.
   final double predictedPerSec;
+
+  /// Cumulative completion tokens generated so far.
   final int completionTokens;
+
+  /// Whether the SSE stream has received its terminal `[DONE]` marker.
   final bool done;
 
+  /// Creates a [ChatStreamDelta].
   const ChatStreamDelta({
     this.contentDelta = '',
     this.reasoningDelta = '',
@@ -27,8 +46,12 @@ class ChatStreamDelta {
   });
 }
 
+/// First-class [AiBackendAdapter] attaching to a detached `llama-swap` server.
 class LlamaSwapAdapter extends AiBackendAdapter {
+  /// Windowless VBScript launcher used to start `llama-swap` detached.
   static String get hiddenVbs => LocalAiPaths.hiddenVbsLauncher;
+
+  /// PowerShell background startup script invoked by [startService].
   static String get startBgScript => LocalAiPaths.startLlamaSwapScript;
 
   ServerConfig _config;
@@ -51,6 +74,7 @@ class LlamaSwapAdapter extends AiBackendAdapter {
   LlamaCppInferenceMetrics _inferenceMetrics = const LlamaCppInferenceMetrics();
   List<LlamaSlotInfo> _slots = const [];
 
+  /// Creates a [LlamaSwapAdapter] targeting [config] using an optional HTTP [client].
   LlamaSwapAdapter({ServerConfig config = const ServerConfig(), http.Client? client})
       : _config = config,
         _http = client ?? http.Client();
@@ -73,31 +97,48 @@ class LlamaSwapAdapter extends AiBackendAdapter {
   @override
   Stream<LogEntry> get logStream => _logCtrl.stream;
 
+  /// Broadcast stream emitting refreshed [ModelInfo] catalog lists.
   Stream<List<ModelInfo>> get modelsStream => _modelsCtrl.stream;
+
+  /// Broadcast stream emitting raw `type` fields from `/api/events` SSE frames
+  /// (used to verify YAML hot-reload completion).
   Stream<String> get sseEventTypeStream => _sseEventCtrl.stream;
 
   @override
   BackendHealth get currentHealth => _health;
   @override
   List<String> get currentLoadedModels => _loadedModels;
+
+  /// Most recently fetched catalog of configured `llama-swap` models.
   List<ModelInfo> get currentModels => _models;
+
+  /// Most recently observed active model process entries from `/running`.
   List<RunningInfo> get currentRunning => _running;
+
+  /// Most recently parsed host CPU and memory gauges from `/metrics`.
   LlamaSwapHostMetrics get hostMetrics => _hostMetrics;
+
+  /// Most recently parsed `llama-server --metrics` inference snapshot.
   LlamaCppInferenceMetrics get inferenceMetrics => _inferenceMetrics;
+
+  /// Most recently parsed execution slot statuses from `/upstream/<id>/slots`.
   List<LlamaSlotInfo> get slots => _slots;
 
+  /// Replaces the target [ServerConfig] used for subsequent HTTP requests.
   void updateConfig(ServerConfig config) {
     _config = config;
   }
 
-  /// Starts real-time SSE listeners (`/api/events` and `/logs/stream`) and initial snapshot fetch.
-  /// Never auto-loads any model on startup.
+  /// Opens real-time SSE listeners (`/api/events` and `/logs/stream`) and runs
+  /// an initial read-only state poll without auto-loading any model.
   void connect() {
     _startEventsSse();
     _startLogsSse();
     pollState();
   }
 
+  /// Polls `/running`, `/v1/models`, host `/metrics`, and active upstream
+  /// `llama-server` telemetry in parallel.
   Future<void> pollState() async {
     if (_disposed) return;
     final sw = Stopwatch()..start();
@@ -184,6 +225,9 @@ class LlamaSwapAdapter extends AiBackendAdapter {
     }
   }
 
+  /// Queries `GET /upstream/<modelId>/slots` to inspect active inference slots.
+  ///
+  /// Returns an empty list for image models or unreachable upstreams.
   Future<List<LlamaSlotInfo>> fetchSlots(String modelId) async {
     if (modelId.isEmpty || isLikelyImageModelId(modelId)) return const [];
     try {
@@ -200,6 +244,7 @@ class LlamaSwapAdapter extends AiBackendAdapter {
     return const [];
   }
 
+  /// Queries `GET /running` and returns the list of active model identifiers.
   Future<List<String>> fetchRunningModels() async {
     try {
       final resp = await _http
@@ -240,6 +285,8 @@ class LlamaSwapAdapter extends AiBackendAdapter {
     await pollState();
   }
 
+  /// Warms [modelId] on `llama-swap` by hitting its upstream proxy endpoint and
+  /// refreshes server state once ready.
   Future<void> loadModel(String modelId) async {
     final enc = urlEncodePath(modelId);
     final resp = await _http
@@ -251,7 +298,10 @@ class LlamaSwapAdapter extends AiBackendAdapter {
     await pollState();
   }
 
-  /// Streams OpenAI `/v1/chat/completions`, separating `reasoning_content` and `content`.
+  /// Streams OpenAI `/v1/chat/completions` deltas for [model] and [messages],
+  /// separating `reasoning_content` from visible `content`.
+  ///
+  /// Pass a caller-owned [cancelClient] and close it to abort generation mid-stream.
   Stream<ChatStreamDelta> streamChat({
     required String model,
     required List<Map<String, String>> messages,
@@ -337,7 +387,8 @@ class LlamaSwapAdapter extends AiBackendAdapter {
     }
   }
 
-  /// Calls `POST /v1/images/generations` routed to `sd-server.exe` via `llama-swap`.
+  /// Calls `POST /v1/images/generations` routed to `sd-server.exe` via
+  /// `llama-swap` and decodes the returned `b64_json` PNG payload.
   Future<List<int>> generateImageViaSdServer({
     required String model,
     required String prompt,

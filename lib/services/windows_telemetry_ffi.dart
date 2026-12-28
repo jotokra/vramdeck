@@ -1,3 +1,12 @@
+/// @docImport 'telemetry_isolate.dart';
+
+/// Pure `dart:ffi` Windows hardware telemetry collector querying `nvml.dll`,
+/// `pdh.dll`, and `kernel32.dll` directly with zero third-party native plugins.
+///
+/// Designed to run inside [TelemetryIsolateService]'s background Dart isolate
+/// so 1 Hz NVML and Windows PDH queries never stall Flutter UI rendering.
+library;
+
 import 'dart:ffi';
 import 'dart:io';
 
@@ -68,6 +77,13 @@ final class _PdhFmtCounterValueItemW extends Struct {
 // Native Telemetry Collector (Pure dart:ffi — zero third-party native plugins)
 // ---------------------------------------------------------------------------
 
+/// Collects native Windows GPU, per-process VRAM, system RAM/commit, and drive
+/// space metrics directly through `nvml.dll`, `pdh.dll`, and `kernel32.dll`.
+///
+/// On Windows WDDM, `nvidia-smi --query-compute-apps` reports `[N/A]` for
+/// per-process memory; this collector instead reads the PDH performance counter
+/// `\GPU Process Memory(*)\Dedicated Usage` using `PDH_FMT_LARGE` (`0x400`) and
+/// attributes each PID to `llama-server`, `sd-server`, `ComfyUI`, or `Desktop`.
 class WindowsTelemetryCollector {
   static const int _nvmlSuccess = 0;
   static const int _nvmlTempGpu = 0;
@@ -121,6 +137,11 @@ class WindowsTelemetryCollector {
 
   bool _initialized = false;
 
+  /// Dynamically loads `kernel32.dll`, `nvml.dll`, and `pdh.dll` handles and
+  /// primes the per-process GPU memory PDH query.
+  ///
+  /// Safe to call multiple times; subsequent calls are no-ops. On non-Windows
+  /// hosts this method returns immediately without loading native libraries.
   void init() {
     if (_initialized || !Platform.isWindows) return;
     _initialized = true;
@@ -241,6 +262,12 @@ class WindowsTelemetryCollector {
     }
   }
 
+  /// Captures a single [NativeTelemetrySample] across GPU, PDH per-process
+  /// VRAM, system RAM/commit charge, and logical disk space.
+  ///
+  /// Disk free-space queries are throttled to every 15 seconds unless
+  /// [forceDisk] is `true`. Falls back to `nvidia-smi` automatically if
+  /// `nvml.dll` is unavailable.
   NativeTelemetrySample sample({bool forceDisk = false}) {
     if (!_initialized) init();
     final now = DateTime.now();
@@ -551,6 +578,7 @@ class WindowsTelemetryCollector {
     }
   }
 
+  /// Closes the Windows PDH query handle and shuts down NVML cleanly.
   void dispose() {
     if (_pdhQuery != nullptr && _pdhCloseQuery != null) {
       _pdhCloseQuery!(_pdhQuery);

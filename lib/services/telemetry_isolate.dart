@@ -1,12 +1,17 @@
+/// Background Dart [Isolate] runner that samples Windows native FFI hardware
+/// telemetry at 1 Hz without blocking the Flutter UI thread.
+library;
+
 import 'dart:async';
 import 'dart:isolate';
 
 import '../models.dart';
 import 'windows_telemetry_ffi.dart';
 
-/// Runs native Windows FFI telemetry (NVML + PDH per-process GPU + Kernel32 RAM/Commit/Disk)
-/// in a background Dart Isolate ticking every 1000 ms so the Flutter UI never drops frames.
+/// Spawns and manages a background [Isolate] executing [WindowsTelemetryCollector]
+/// every second and maintains a 60-sample rolling history buffer.
 class TelemetryIsolateService {
+  /// Maximum number of 1-second samples retained in [history].
   static const int maxSamples = 60;
 
   final _controller = StreamController<NativeTelemetrySample>.broadcast();
@@ -17,10 +22,16 @@ class TelemetryIsolateService {
   SendPort? _controlPort;
   bool _running = false;
 
+  /// Broadcast stream emitting each decoded [NativeTelemetrySample] at 1 Hz.
   Stream<NativeTelemetrySample> get stream => _controller.stream;
+
+  /// Unmodifiable rolling window of up to [maxSamples] recent samples.
   List<NativeTelemetrySample> get history => List.unmodifiable(_history);
+
+  /// Most recent hardware sample, or `null` before the first tick arrives.
   NativeTelemetrySample? get latest => _history.isEmpty ? null : _history.last;
 
+  /// Spawns the background telemetry isolate if it is not already running.
   Future<void> start() async {
     if (_running) return;
     _running = true;
@@ -45,6 +56,7 @@ class TelemetryIsolateService {
     _isolate = await Isolate.spawn(_isolateEntry, rx.sendPort, debugName: 'WinTelemetryIsolate');
   }
 
+  /// Signals the telemetry isolate to release native NVML/PDH handles and exits.
   void dispose() {
     _running = false;
     _controlPort?.send('stop');

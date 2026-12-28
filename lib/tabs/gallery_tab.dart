@@ -1,3 +1,8 @@
+/// Local output gallery displaying generated images and videos with cached
+/// `ffmpeg` thumbnails, PNG/MP4 prompt metadata inspection, zero-terminal OS
+/// playback, and one-click cross-tab I2I / I2V handoffs.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,14 +16,27 @@ import '../services/png_metadata_parser.dart';
 import '../services/windows_shell_ffi.dart';
 import '../theme.dart';
 
+/// Indexed media artifact discovered in ComfyUI or Quick Studio output folders.
 class GalleryMediaItem {
+  /// Absolute path to the image or video file on disk.
   final String path;
+
+  /// File basename including extension.
   final String filename;
+
+  /// Whether this item is a video file (`.mp4`, `.webm`, `.mov`, `.mkv`).
   final bool isVideo;
+
+  /// File size on disk in bytes.
   final int sizeBytes;
+
+  /// File modification timestamp used for newest-first gallery sorting.
   final DateTime modifiedAt;
+
+  /// Cached JPEG thumbnail path generated via `ffmpeg` for video files, if available.
   final String? thumbnailPath;
 
+  /// Creates a [GalleryMediaItem].
   const GalleryMediaItem({
     required this.path,
     required this.filename,
@@ -29,12 +47,22 @@ class GalleryMediaItem {
   });
 }
 
+/// Output media gallery with category filters, lightbox metadata viewer, and
+/// one-click handoffs back into Quick Studio.
 class GalleryTab extends StatefulWidget {
+  /// Counter incremented by the parent shell whenever outputs should be rescanned.
   final int refreshToken;
+
+  /// Callback attaching a selected image to Quick Studio's Image Edit (I2I) tab.
   final void Function(String imagePath) onSendToImageEdit;
+
+  /// Callback attaching a selected image to Quick Studio's Video (I2V) scene list.
   final void Function(String imagePath) onSendToVideoI2v;
+
+  /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
 
+  /// Creates the [GalleryTab].
   const GalleryTab({
     super.key,
     required this.refreshToken,

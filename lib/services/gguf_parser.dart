@@ -1,27 +1,64 @@
+/// Pure-Dart binary parser for GGUF v2 and v3 model file headers and KV metadata.
+///
+/// Reads at most the leading 512 KiB of a file so multi-gigabyte sharded models
+/// inspect in milliseconds without loading weights into RAM.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-/// Pure-Dart GGUF v2/v3 header & KV metadata parser.
-/// Reads only the first ~512 KB of a file so multi-GB GGUF shards inspect in milliseconds.
+/// Parsed structural metadata extracted from a GGUF v2 or v3 binary header.
 class GgufHeader {
+  /// Whether the file began with a valid `GGUF` magic header and supported version.
   final bool valid;
+
+  /// Diagnostic error message when [valid] is `false`.
   final String error;
+
+  /// GGUF format version number (`2` or `3`).
   final int version;
+
+  /// Total tensor count declared in the GGUF header.
   final int tensorCount;
+
+  /// Total metadata key-value entry count declared in the GGUF header.
   final int metadataKvCount;
+
+  /// Model architecture string (`general.architecture`, e.g. `mistral3`, `flux`).
   final String architecture;
+
+  /// Human-readable model name (`general.name`).
   final String name;
+
+  /// Raw integer file type code (`general.file_type`), if present.
   final int? fileTypeCode;
+
+  /// Resolved quantization label derived from filename or [fileTypeCode].
   final String quantization;
+
+  /// Trained context length in tokens (`<arch>.context_length`), if present.
   final int? contextLength;
+
+  /// Number of transformer layers / blocks (`<arch>.block_count`), if present.
   final int? blockCount;
+
+  /// Total routed MoE expert count (`<arch>.expert_count`), if present.
   final int? expertCount;
+
+  /// Active experts per token (`<arch>.expert_used_count`), if present.
   final int? expertUsedCount;
+
+  /// Total shard count for split GGUF checkpoints (`1` for single-file models).
   final int shardCount;
+
+  /// One-based shard index of this file within a split checkpoint.
   final int shardIndex;
+
+  /// Compact map of up to 48 scalar KV metadata pairs for inspector display.
   final Map<String, String> metadata;
 
+  /// Creates a [GgufHeader] metadata snapshot.
   const GgufHeader({
     this.valid = false,
     this.error = '',
@@ -43,6 +80,10 @@ class GgufHeader {
 
   static const int _maxHeaderBytes = 512 * 1024;
 
+  /// Reads up to 512 KiB from [filePath] and parses its GGUF header.
+  ///
+  /// Returns an invalid [GgufHeader] with [error] populated if the file does not
+  /// exist or cannot be read.
   static Future<GgufHeader> parseFile(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -63,6 +104,10 @@ class GgufHeader {
     }
   }
 
+  /// Parses a GGUF v2 or v3 binary header directly from [bytes].
+  ///
+  /// Optional [fileName] assists in resolving quantization tags (e.g.
+  /// `UD-Q4_K_XL`) and multi-shard suffix patterns (`-00001-of-00002.gguf`).
   static GgufHeader parseBytes(Uint8List bytes, {String fileName = ''}) {
     if (bytes.length < 24) {
       return const GgufHeader(valid: false, error: 'File too short for GGUF header');

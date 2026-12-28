@@ -1,3 +1,10 @@
+/// Application entrypoint and desktop shell for VramDeck.
+///
+/// Hosts the persistent hardware telemetry strip, responsive desktop
+/// [NavigationRail] / narrow [NavigationBar], the four primary tabs
+/// (`Monitor`, `Models`, `Studio`, `Gallery`), and the bottom status footer.
+library;
+
 import 'package:flutter/material.dart';
 
 import 'tabs/gallery_tab.dart';
@@ -8,13 +15,17 @@ import 'theme.dart';
 import 'v3_controller.dart';
 import 'widgets/telemetry_strip.dart';
 
+/// Launches the VramDeck Flutter desktop application.
 void main() {
   runApp(const VramDeckApp());
 }
 
+/// Root [MaterialApp] widget for VramDeck.
 class VramDeckApp extends StatelessWidget {
+  /// Optional pre-built [ControlPlaneController] for tests or custom embedding.
   final ControlPlaneController? controller;
 
+  /// Creates the root VramDeck application widget.
   const VramDeckApp({super.key, this.controller});
 
   @override
@@ -28,9 +39,14 @@ class VramDeckApp extends StatelessWidget {
   }
 }
 
+/// Top-level scaffold that owns or binds to a [ControlPlaneController] and
+/// renders the persistent telemetry header, navigation shell, and active tab.
 class ControlPlaneShell extends StatefulWidget {
+  /// External controller to observe; when `null`, the shell instantiates and
+  /// starts its own [ControlPlaneController].
   final ControlPlaneController? controller;
 
+  /// Creates the main VramDeck control plane shell.
   const ControlPlaneShell({super.key, this.controller});
 
   @override
@@ -53,6 +69,8 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
 
   @override
   void dispose() {
+    // Disposing the controller closes client streams and stops the telemetry
+    // isolate, while leaving detached llama-swap and ComfyUI servers running.
     if (_ownsController) {
       _ctrl.dispose();
     }
@@ -180,6 +198,8 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
                                 ))
                             .toList(),
                       ),
+                    // IndexedStack preserves active chat history, form inputs,
+                    // and scroll offsets when switching between tabs.
                     Expanded(
                       child: IndexedStack(
                         index: _ctrl.activeTab,

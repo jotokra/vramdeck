@@ -1,3 +1,8 @@
+/// Backend service management, comment-preserving YAML preset editor with
+/// agent harness synchronization, local GGUF model inventory, and Hugging Face
+/// `hf_xet` downloader tab.
+library;
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,26 +18,65 @@ import '../services/model_inventory.dart';
 import '../services/windows_shell_ffi.dart';
 import '../theme.dart';
 
+/// Models and backends management tab uniting detached server lifecycle
+/// controls, safe-diff configuration editing, local GGUF inspection, and
+/// Hugging Face model downloads.
 class ModelsBackendsTab extends StatefulWidget {
+  /// Current health snapshot for `llama-swap` (`:8080`).
   final BackendHealth llamaSwapHealth;
+
+  /// Current health snapshot for ComfyUI (`:8188`).
   final BackendHealth comfyHealth;
+
+  /// Catalog of models configured in `llama-swap`.
   final List<ModelInfo> configuredModels;
+
+  /// Identifiers of models currently active on `llama-swap`.
   final List<String> llamaSwapRunning;
+
+  /// Live system and PyTorch VRAM stats from ComfyUI.
   final ComfySystemStats comfyStats;
+
+  /// Absolute path to the active `llama-swap-config.yaml` file.
   final String yamlPath;
+
+  /// Most recent local model directory scan snapshot, or `null` while loading.
   final ModelInventorySnapshot? inventory;
+
+  /// Whether a local model directory rescan is currently running.
   final bool scanningInventory;
+
+  /// Callback starting the detached `llama-swap` service.
   final Future<void> Function() onStartLlamaSwap;
+
+  /// Callback restarting the detached `llama-swap` service.
   final Future<void> Function() onRestartLlamaSwap;
+
+  /// Callback unloading active `llama-swap` models from VRAM.
   final Future<void> Function() onUnloadLlamaSwap;
+
+  /// Callback warming a specific `llama-swap` preset by model ID.
   final Future<void> Function(String modelId) onLoadLlamaSwapModel;
+
+  /// Callback starting the detached ComfyUI service.
   final Future<void> Function() onStartComfyUi;
+
+  /// Callback restarting the detached ComfyUI service.
   final Future<void> Function() onRestartComfyUi;
+
+  /// Callback freeing cached ComfyUI PyTorch VRAM.
   final Future<void> Function() onUnloadComfyUi;
+
+  /// Callback rescanning local LLM and ComfyUI model directories.
   final Future<void> Function() onRescanInventory;
+
+  /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
+
+  /// Callback waiting for `llama-swap` SSE confirmation after saving YAML.
   final Future<bool> Function() onAwaitLlamaSwapHotReload;
 
+  /// Creates the [ModelsBackendsTab].
   const ModelsBackendsTab({
     super.key,
     required this.llamaSwapHealth,

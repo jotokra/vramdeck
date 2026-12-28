@@ -1,18 +1,44 @@
+/// Pure-Dart PNG chunk scanner and ComfyUI prompt graph metadata extractor.
+///
+/// Reads `IHDR`, `tEXt`, and uncompressed `iTXt` chunks without external image
+/// decoding libraries, and resolves linked `PrimitiveStringMultiline` and
+/// `StringConcatenate` prompt graphs embedded in `.png` and `.mp4` outputs.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+/// Generation parameters extracted from a PNG or MP4 ComfyUI workflow payload.
 class PngWorkflowMetadata {
+  /// Whether dimensions or prompt metadata were discovered.
   final bool hasMetadata;
+
+  /// Resolved positive prompt text (including style node concatenation).
   final String positivePrompt;
+
+  /// Resolved negative prompt text, if present.
   final String negativePrompt;
+
+  /// Primary checkpoint or GGUF diffusion model filename used for generation.
   final String modelName;
+
+  /// Sampler random seed as a string.
   final String seed;
+
+  /// Output media width in pixels, if detected.
   final int? width;
+
+  /// Output media height in pixels, if detected.
   final int? height;
+
+  /// Sampling step count extracted from sampler nodes, if present.
   final int? steps;
+
+  /// Raw embedded JSON or A1111 parameters text payload.
   final String rawPromptJson;
 
+  /// Creates a [PngWorkflowMetadata] record.
   const PngWorkflowMetadata({
     this.hasMetadata = false,
     this.positivePrompt = '',
@@ -26,17 +52,20 @@ class PngWorkflowMetadata {
   });
 }
 
-/// Pure-Dart PNG chunk parser extracting ComfyUI `tEXt` / `iTXt` (`prompt` & `workflow`)
-/// plus `IHDR` image dimensions without external image libraries.
+/// Pure-Dart PNG chunk parser extracting ComfyUI `tEXt` / `iTXt` (`prompt` and
+/// `workflow`) chunks plus `IHDR` dimensions without external image packages.
 class PngMetadataParser {
   static const List<int> _pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+  /// Reads the PNG file at [path] and extracts its [PngWorkflowMetadata].
+  ///
+  /// Returns an empty metadata object if the file does not exist or is unreadable.
   static Future<PngWorkflowMetadata> parseFile(String path) async {
     final f = File(path);
     if (!await f.exists()) return const PngWorkflowMetadata();
     try {
-      // ComfyUI writes tEXt chunks before IDAT (near start) or occasionally after IDAT,
-      // so reading the PNG bytes directly is fast (typical PNG is 0.5-3 MB).
+      // ComfyUI writes tEXt chunks before IDAT or near the tail; reading the
+      // file directly is fast for typical 0.5–3 MB PNG outputs.
       final bytes = await f.readAsBytes();
       return parseBytes(bytes);
     } catch (_) {
@@ -44,6 +73,8 @@ class PngMetadataParser {
     }
   }
 
+  /// Scans [bytes] for PNG `IHDR`, `tEXt`, and `iTXt` chunks and extracts
+  /// ComfyUI or A1111-style generation metadata.
   static PngWorkflowMetadata parseBytes(Uint8List bytes) {
     if (bytes.length < 33) return const PngWorkflowMetadata();
     for (var i = 0; i < 8; i++) {
@@ -125,6 +156,11 @@ class PngMetadataParser {
     );
   }
 
+  /// Parses a ComfyUI API prompt graph JSON string [promptRaw] into structured
+  /// [PngWorkflowMetadata].
+  ///
+  /// Follows node links through `PrimitiveStringMultiline`, `PrimitiveString`,
+  /// and `StringConcatenate` so multi-node style prompts resolve cleanly.
   static PngWorkflowMetadata parseComfyPromptJson(String promptRaw, {int? width, int? height}) {
     var positive = '';
     var negative = '';

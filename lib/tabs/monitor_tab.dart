@@ -1,3 +1,8 @@
+/// Control plane monitoring view featuring 60-second rolling `fl_chart` graphs
+/// for GPU, system RAM/commit/CPU/SSD, live LLM/ComfyUI inference telemetry,
+/// and a filterable unified log console.
+library;
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,18 +11,40 @@ import '../models.dart';
 import '../services/backend_adapter.dart';
 import '../theme.dart';
 
+/// Primary telemetry dashboard rendering live hardware graphs, per-process VRAM
+/// attribution, inference gauges, and unified server logs.
 class MonitorTab extends StatefulWidget {
+  /// Rolling 60-second window of native hardware samples.
   final List<NativeTelemetrySample> history;
+
+  /// Host CPU and memory metrics scraped from `llama-swap` `/metrics`.
   final LlamaSwapHostMetrics hostMetrics;
+
+  /// Live LLM throughput and KV-cache metrics from `llama-server --metrics`.
   final LlamaCppInferenceMetrics llmMetrics;
+
+  /// Execution slot snapshots from `/upstream/<model_id>/slots`.
   final List<LlamaSlotInfo> llmSlots;
+
+  /// Live ComfyUI queue, sampling progress, and WebSocket latent preview.
   final ComfyExecutionProgress comfyProgress;
+
+  /// Rolling prompt prefill speed history in tokens per second.
   final List<double> promptTpsHistory;
+
+  /// Rolling token generation speed history in tokens per second.
   final List<double> decodeTpsHistory;
+
+  /// Rolling aggregate host CPU utilization percentages.
   final List<double> cpuHistory;
+
+  /// Unified chronological log entries from `llama-swap`, ComfyUI, and arbiter.
   final List<LogEntry> logs;
+
+  /// Callback emitting short status feedback to the application footer.
   final void Function(String notice) onNotice;
 
+  /// Creates the [MonitorTab] dashboard.
   const MonitorTab({
     super.key,
     required this.history,

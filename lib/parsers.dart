@@ -1,11 +1,18 @@
+/// Stateless formatting helpers and JSON/Prometheus parsers for `llama-swap`,
+/// `llama-server`, and ComfyUI API payloads.
+library;
+
 import 'dart:convert';
 
 import 'models.dart';
 
+/// Percent-encodes each path segment of [value] while preserving `/` separators.
 String urlEncodePath(String value) {
   return value.split('/').map(Uri.encodeComponent).join('/');
 }
 
+/// Formats a context window size in [tokens] into a compact badge label such as
+/// `128K ctx` or `1.0M ctx`.
 String formatContextWindow(int tokens) {
   if (tokens <= 0) return 'Context n/a';
   if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(1)}M ctx';
@@ -16,6 +23,7 @@ String formatContextWindow(int tokens) {
   return '$tokens ctx';
 }
 
+/// Formats a TTL duration in [seconds] into a concise human-readable string.
 String formatDuration(int seconds) {
   if (seconds <= 0) return 'No TTL';
   if (seconds < 60) return '${seconds}s';
@@ -27,8 +35,11 @@ String formatDuration(int seconds) {
   return '${hrs}h ${remMin}m';
 }
 
+/// Formats a gigabyte quantity [gb] to one decimal place (e.g. `12.0 GB`).
 String formatGb(double gb) => '${gb.toStringAsFixed(1)} GB';
 
+/// Formats a byte count [bytes] as `GiB` when at least 1 GiB, or `MiB`
+/// otherwise.
 String formatBytesGiB(int bytes) {
   if (bytes <= 0) return '0.0 GB';
   final gib = bytes / (1024 * 1024 * 1024);
@@ -37,6 +48,8 @@ String formatBytesGiB(int bytes) {
   return '${mib.toStringAsFixed(1)} MiB';
 }
 
+/// Builds a copy-ready `curl` example targeting [baseUrl] for the requested
+/// [endpointKind] (`models` or OpenAI chat completions) and [modelId].
 String buildCurlSnippet(String baseUrl, String endpointKind, String modelId) {
   final model = modelId.isEmpty ? 'your-model-id' : modelId;
   final escaped = jsonEncode(model);
@@ -48,6 +61,9 @@ String buildCurlSnippet(String baseUrl, String endpointKind, String modelId) {
       '-d \'{"model":$escaped,"messages":[{"role":"user","content":"Hello!"}],"max_tokens":64}\'';
 }
 
+/// Parses `GET /running` JSON from `llama-swap` into active [RunningInfo] items.
+///
+/// Returns an empty list if [raw] is malformed or contains no `running` array.
 List<RunningInfo> parseRunningJson(String raw) {
   try {
     final decoded = jsonDecode(raw);
@@ -68,6 +84,8 @@ List<RunningInfo> parseRunningJson(String raw) {
   }
 }
 
+/// Returns whether [id] or its optional [raw] catalog metadata corresponds to
+/// an image-generation model (`sd-server`) rather than a chat LLM.
 bool isLikelyImageModelId(String id, [Map<String, dynamic>? raw]) {
   final lower = id.toLowerCase();
   if (lower.contains('flux') || lower.contains('qwen-image') || lower.contains('sd-') || lower.contains('sdxl')) {
@@ -83,6 +101,8 @@ bool isLikelyImageModelId(String id, [Map<String, dynamic>? raw]) {
   return false;
 }
 
+/// Parses `GET /v1/models` JSON [raw] and merges active runtime state from
+/// [running] to produce the UI's [ModelInfo] catalog.
 List<ModelInfo> parseModelsJson(String raw, List<RunningInfo> running) {
   final decoded = jsonDecode(raw);
   if (decoded is! Map<String, dynamic>) return const [];
@@ -130,6 +150,8 @@ List<ModelInfo> parseModelsJson(String raw, List<RunningInfo> running) {
   }).toList();
 }
 
+/// Parses `llama-swap` profile metadata JSON [raw] into available profiles and
+/// the currently active profile name.
 ({List<ProfileInfo> profiles, String active}) parseProfilesJson(String raw) {
   try {
     final decoded = jsonDecode(raw);
@@ -148,7 +170,10 @@ List<ModelInfo> parseModelsJson(String raw, List<RunningInfo> running) {
   }
 }
 
-/// Parses Prometheus host metrics from `GET http://127.0.0.1:8080/metrics`.
+/// Parses Prometheus host metrics scraped from `llama-swap` `GET /metrics`.
+///
+/// Extracts per-core `llamaswap_cpu_util_percent` series along with host memory
+/// and swap byte gauges converted to GiB.
 LlamaSwapHostMetrics parseLlamaSwapHostMetrics(String raw) {
   if (raw.trim().isEmpty) return const LlamaSwapHostMetrics();
   final cores = <int, double>{};
@@ -201,7 +226,10 @@ LlamaSwapHostMetrics parseLlamaSwapHostMetrics(String raw) {
   );
 }
 
-/// Parses Prometheus inference metrics from `GET /upstream/<model_id>/metrics` (`llama-server --metrics`).
+/// Parses Prometheus inference metrics from `GET /upstream/<model_id>/metrics`
+/// emitted by `llama-server --metrics`.
+///
+/// Associates the returned snapshot with [modelId].
 LlamaCppInferenceMetrics parseLlamaCppMetrics(String raw, {String modelId = ''}) {
   if (raw.trim().isEmpty) return LlamaCppInferenceMetrics(modelId: modelId);
   double promptTps = 0, predTps = 0, kvRatio = 0;
@@ -213,6 +241,7 @@ LlamaCppInferenceMetrics parseLlamaCppMetrics(String raw, {String modelId = ''})
     final sp = line.lastIndexOf(' ');
     if (sp <= 0) continue;
     var key = line.substring(0, sp).trim();
+    // Strip optional Prometheus label sets so metric matching stays resilient.
     final brace = key.indexOf('{');
     if (brace > 0) key = key.substring(0, brace);
     final val = double.tryParse(line.substring(sp + 1).trim());
@@ -242,7 +271,10 @@ LlamaCppInferenceMetrics parseLlamaCppMetrics(String raw, {String modelId = ''})
   );
 }
 
-/// Parses `GET /upstream/<model_id>/slots` from `llama-server.exe`.
+/// Parses `GET /upstream/<model_id>/slots` JSON [raw] from `llama-server`.
+///
+/// Recognizes both modern boolean `is_processing` and legacy integer `state == 1`
+/// fields for active slot detection.
 List<LlamaSlotInfo> parseLlamaSlotsJson(String raw) {
   try {
     final decoded = jsonDecode(raw);
@@ -267,6 +299,8 @@ List<LlamaSlotInfo> parseLlamaSlotsJson(String raw) {
   }
 }
 
+/// Parses ComfyUI's `GET /api/system_stats` JSON [raw] into a [ComfySystemStats]
+/// record with all memory fields converted to GiB.
 ComfySystemStats parseComfySystemStatsJson(String raw) {
   try {
     final root = jsonDecode(raw);
@@ -294,6 +328,7 @@ ComfySystemStats parseComfySystemStatsJson(String raw) {
   }
 }
 
+/// Parses generic JSON hardware status responses into a [HardwareInfo] summary.
 HardwareInfo parseHardwareInfo(String raw) {
   if (raw.trim().isEmpty) return const HardwareInfo();
   try {
@@ -350,6 +385,7 @@ HardwareInfo parseHardwareInfo(String raw) {
   }
 }
 
+/// Parses generic JSON throughput responses into a [PerformanceInfo] snapshot.
 PerformanceInfo parsePerformanceInfo(String raw) {
   if (raw.trim().isEmpty) return const PerformanceInfo();
   try {
@@ -381,6 +417,8 @@ PerformanceInfo parsePerformanceInfo(String raw) {
   }
 }
 
+/// Summarizes a raw Prometheus text scrape [raw] by counting series lines and
+/// selecting up to 12 high-signal metric highlights.
 MetricsSummary parseMetricsSummary(String raw) {
   if (raw.trim().isEmpty) return const MetricsSummary();
   var series = 0;
