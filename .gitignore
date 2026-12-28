@@ -1,0 +1,25 @@
+# Flutter / Dart build & tooling artifacts
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+release/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Windows Flutter ephemeral generated files
+windows/flutter/ephemeral/
+
+# Backup files created by local config editors
+*.bak

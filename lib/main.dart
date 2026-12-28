@@ -1,0 +1,224 @@
+import 'package:flutter/material.dart';
+
+import 'tabs/gallery_tab.dart';
+import 'tabs/models_backends_tab.dart';
+import 'tabs/monitor_tab.dart';
+import 'tabs/studio_tab.dart';
+import 'theme.dart';
+import 'v3_controller.dart';
+import 'widgets/telemetry_strip.dart';
+
+void main() {
+  runApp(const VramDeckApp());
+}
+
+class VramDeckApp extends StatelessWidget {
+  final ControlPlaneController? controller;
+
+  const VramDeckApp({super.key, this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'VramDeck',
+      debugShowCheckedModeBanner: false,
+      theme: buildAppTheme(),
+      home: ControlPlaneShell(controller: controller),
+    );
+  }
+}
+
+class ControlPlaneShell extends StatefulWidget {
+  final ControlPlaneController? controller;
+
+  const ControlPlaneShell({super.key, this.controller});
+
+  @override
+  State<ControlPlaneShell> createState() => _ControlPlaneShellState();
+}
+
+class _ControlPlaneShellState extends State<ControlPlaneShell> {
+  late final ControlPlaneController _ctrl;
+  late final bool _ownsController;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsController = widget.controller == null;
+    _ctrl = widget.controller ?? ControlPlaneController();
+    if (_ownsController) {
+      _ctrl.startup();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsController) {
+      _ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _ctrl,
+      builder: (context, _) {
+        final wide = MediaQuery.sizeOf(context).width >= 880;
+        final destinations = [
+          const NavigationDestination(
+            icon: Icon(Icons.monitor_heart_outlined),
+            selectedIcon: Icon(Icons.monitor_heart),
+            label: 'Monitor',
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.hub_outlined),
+            selectedIcon: const Icon(Icons.hub),
+            label: 'Models (${_ctrl.llamaSwap.currentModels.length})',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.auto_awesome_outlined),
+            selectedIcon: Icon(Icons.auto_awesome),
+            label: 'Studio',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.photo_library_outlined),
+            selectedIcon: Icon(Icons.photo_library),
+            label: 'Gallery',
+          ),
+        ];
+
+        final pages = [
+          MonitorTab(
+            history: _ctrl.telemetryHistory,
+            hostMetrics: _ctrl.llamaSwap.hostMetrics,
+            llmMetrics: _ctrl.llamaSwap.inferenceMetrics,
+            llmSlots: _ctrl.llamaSwap.slots,
+            comfyProgress: _ctrl.comfyUi.progress,
+            promptTpsHistory: _ctrl.promptTpsHistory,
+            decodeTpsHistory: _ctrl.decodeTpsHistory,
+            cpuHistory: _ctrl.cpuHistory,
+            logs: _ctrl.logs,
+            onNotice: _ctrl.setNotice,
+          ),
+          ModelsBackendsTab(
+            llamaSwapHealth: _ctrl.llamaSwap.currentHealth,
+            comfyHealth: _ctrl.comfyUi.currentHealth,
+            configuredModels: _ctrl.llamaSwap.currentModels,
+            llamaSwapRunning: _ctrl.llamaSwap.currentLoadedModels,
+            comfyStats: _ctrl.comfyUi.systemStats,
+            yamlPath: _ctrl.config.configPath,
+            inventory: _ctrl.inventory,
+            scanningInventory: _ctrl.scanningInventory,
+            onStartLlamaSwap: _ctrl.startLlamaSwap,
+            onRestartLlamaSwap: _ctrl.restartLlamaSwap,
+            onUnloadLlamaSwap: _ctrl.unloadLlamaSwap,
+            onLoadLlamaSwapModel: _ctrl.loadLlamaSwapModel,
+            onStartComfyUi: _ctrl.startComfyUi,
+            onRestartComfyUi: _ctrl.restartComfyUi,
+            onUnloadComfyUi: _ctrl.unloadComfyUi,
+            onRescanInventory: _ctrl.rescanInventory,
+            onNotice: _ctrl.setNotice,
+            onAwaitLlamaSwapHotReload: _ctrl.awaitLlamaSwapHotReload,
+          ),
+          QuickStudioTab(
+            initialSubTab: _ctrl.studioSubTab,
+            handoffImagePath: _ctrl.studioHandoffImagePath,
+            handoffSeq: _ctrl.studioHandoffSeq,
+            configuredModels: _ctrl.llamaSwap.currentModels,
+            llamaSwap: _ctrl.llamaSwap,
+            comfyUi: _ctrl.comfyUi,
+            arbiter: _ctrl.arbiter,
+            comfyProgress: _ctrl.comfyUi.progress,
+            onNotice: _ctrl.setNotice,
+            onMediaGenerated: _ctrl.onMediaGenerated,
+            onSendToVideoI2v: _ctrl.sendToVideoI2v,
+            onSendToImageEdit: _ctrl.sendToImageEdit,
+          ),
+          GalleryTab(
+            refreshToken: _ctrl.galleryRefreshToken,
+            onSendToImageEdit: _ctrl.sendToImageEdit,
+            onSendToVideoI2v: _ctrl.sendToVideoI2v,
+            onNotice: _ctrl.setNotice,
+          ),
+        ];
+
+        final footerMsg = _ctrl.arbiter.statusDetail.isNotEmpty
+            ? _ctrl.arbiter.statusDetail
+            : _ctrl.lastError.isNotEmpty
+                ? _ctrl.lastError
+                : _ctrl.notice.isNotEmpty
+                    ? _ctrl.notice
+                    : 'Detached Control Plane · Closing this window keeps llama-swap (:8080) & ComfyUI (:8188) running';
+
+        return Scaffold(
+          body: Column(
+            children: [
+              PersistentTelemetryStrip(
+                telemetry: _ctrl.latestTelemetry,
+                gpuOwnerLabel: _ctrl.arbiter.ownerLabel,
+                llamaSwapOnline: _ctrl.llamaSwap.currentHealth.online,
+                comfyOnline: _ctrl.comfyUi.currentHealth.online,
+                freeingVram: _ctrl.freeingVram,
+                onFreeAllVram: _ctrl.freeAllVram,
+                onRefreshAll: _ctrl.refreshAll,
+              ),
+              Expanded(
+                child: Row(
+                  children: [
+                    if (wide)
+                      NavigationRail(
+                        backgroundColor: AppColors.panel,
+                        selectedIndex: _ctrl.activeTab,
+                        onDestinationSelected: _ctrl.setTab,
+                        labelType: NavigationRailLabelType.all,
+                        destinations: destinations
+                            .map((d) => NavigationRailDestination(
+                                  icon: d.icon,
+                                  selectedIcon: d.selectedIcon,
+                                  label: Text(d.label),
+                                ))
+                            .toList(),
+                      ),
+                    Expanded(
+                      child: IndexedStack(
+                        index: _ctrl.activeTab,
+                        children: pages,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                decoration: const BoxDecoration(
+                  color: AppColors.panel,
+                  border: Border(top: BorderSide(color: AppColors.border)),
+                ),
+                child: Text(
+                  footerMsg,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: _ctrl.lastError.isNotEmpty
+                        ? AppColors.red
+                        : (_ctrl.notice.isNotEmpty ? AppColors.green : AppColors.muted),
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: wide
+              ? null
+              : NavigationBar(
+                  backgroundColor: AppColors.panel,
+                  selectedIndex: _ctrl.activeTab,
+                  onDestinationSelected: _ctrl.setTab,
+                  destinations: destinations,
+                ),
+        );
+      },
+    );
+  }
+}

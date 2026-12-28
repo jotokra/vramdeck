@@ -1,0 +1,17 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # Flutter 3.47+ transitional deprecation info for package:flutter/material.dart;
+    # keep material.dart for broad Flutter 3.x + fl_chart compatibility without noise.
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - release/**
+    - windows/**
+
+linter:
+  rules:
+    prefer_const_constructors: true
+    prefer_final_locals: true
+    avoid_print: true
