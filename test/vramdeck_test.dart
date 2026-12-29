@@ -10,6 +10,7 @@ import 'package:vramdeck/services/comfy_workflows.dart';
 import 'package:vramdeck/services/comfyui_adapter.dart';
 import 'package:vramdeck/services/gguf_parser.dart';
 import 'package:vramdeck/services/harness_sync_service.dart';
+import 'package:vramdeck/services/llama_swap_adapter.dart';
 import 'package:vramdeck/services/png_metadata_parser.dart';
 import 'package:vramdeck/services/vram_arbiter.dart';
 import 'package:vramdeck/services/windows_shell_ffi.dart';
@@ -322,6 +323,87 @@ llamacpp:requests_deferred 0
       expect(comfy.unloadCalls, 1);
       expect(arbiter.state, ArbiterState.idle);
       arbiter.dispose();
+    });
+
+    test('ensureReadyForLlm frees idle ComfyUI host RAM when requested and unloads previous idle LLM', () async {
+      final llama = _FakeLlamaPort(
+        running: ['mistral-5-nano-max'],
+        slots: const [LlamaSlotInfo(id: 0, isProcessing: false)],
+      );
+      final comfy = _FakeComfyPort(
+        busy: false,
+        stats: const ComfySystemStats(online: true, torchVramTotalGiB: 0.1),
+      );
+      final arbiter = GpuVramArbiter(
+        llamaSwap: llama,
+        comfyUi: comfy,
+        getNvmlVramUsedGiB: () => 1.0,
+        pollInterval: const Duration(milliseconds: 5),
+      );
+
+      final decision = await arbiter.ensureReadyForLlm(
+        targetModelId: 'mistral-5-nano-uncensored-max',
+        freeComfyHostRam: true,
+      );
+      expect(decision.allowed, isTrue);
+      expect(comfy.unloadCalls, 1);
+      expect(llama.unloadCalls, 1);
+      expect(arbiter.ownerLabel, 'Loading: mistral-5-nano-uncensored-max');
+      arbiter.dispose();
+    });
+
+    test('ensureReadyForLlm refuses to switch away from an actively streaming LLM', () async {
+      final llama = _FakeLlamaPort(
+        running: ['mistral-5-nano-max'],
+        slots: const [LlamaSlotInfo(id: 0, isProcessing: true)],
+      );
+      final comfy = _FakeComfyPort();
+      final arbiter = GpuVramArbiter(
+        llamaSwap: llama,
+        comfyUi: comfy,
+        getNvmlVramUsedGiB: () => 14.0,
+        pollInterval: const Duration(milliseconds: 5),
+      );
+
+      final decision = await arbiter.ensureReadyForLlm(targetModelId: 'mistral-5-nano-uncensored-max');
+      expect(decision.allowed, isFalse);
+      expect(decision.busyBlocked, isTrue);
+      expect(llama.unloadCalls, 0);
+      arbiter.dispose();
+    });
+  });
+
+  group('llama-swap SSE Loading State & Direct Proxy Resolution', () {
+    test('parseSseModelStatus decodes JSON-encoded string payloads with starting/stopping/ready states', () {
+      final encoded = jsonEncode([
+        {'id': 'mistral-5-nano-uncensored-max', 'state': 'starting'},
+        {'id': 'mistral-5-nano-max', 'state': 'stopping'},
+        {'id': 'mistral-5-nano-fast', 'state': 'stopped'},
+      ]);
+      final parsed = LlamaSwapAdapter.parseSseModelStatus(encoded);
+      expect(parsed.ready, isEmpty);
+      expect(parsed.starting, ['mistral-5-nano-uncensored-max']);
+      expect(parsed.stopping, ['mistral-5-nano-max']);
+    });
+
+    test('resolveDirectLoopbackProxy extracts direct loopback port and rejects remote hosts', () {
+      expect(LlamaSwapAdapter.resolveDirectLoopbackProxy('http://localhost:10008'), 'http://127.0.0.1:10008');
+      expect(LlamaSwapAdapter.resolveDirectLoopbackProxy('http://127.0.0.1:10004'), 'http://127.0.0.1:10004');
+      expect(LlamaSwapAdapter.resolveDirectLoopbackProxy('http://192.168.1.50:10004'), isNull);
+      expect(LlamaSwapAdapter.resolveDirectLoopbackProxy(''), isNull);
+    });
+
+    test('parseUpstreamLoadingStage extracts human-readable loading progress stages', () {
+      expect(
+        LlamaSwapAdapter.parseUpstreamLoadingStage(
+          '0.02.637.769 I common_moe_cache_fit: --load-mode : dio (46512 MiB of host weights in pinned memory, 52519 MiB of RAM available)',
+        ),
+        contains('46512 MiB of host weights'),
+      );
+      expect(
+        LlamaSwapAdapter.parseUpstreamLoadingStage('1.45.769.687 I srv server_run_i: model loaded'),
+        contains('Model loaded'),
+      );
     });
   });
 

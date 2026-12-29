@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models.dart';
+import '../parsers.dart';
 import '../services/backend_adapter.dart';
 import '../theme.dart';
 
@@ -41,6 +42,24 @@ class MonitorTab extends StatefulWidget {
   /// Unified chronological log entries from `llama-swap`, ComfyUI, and arbiter.
   final List<LogEntry> logs;
 
+  /// Model ID currently loading on `llama-swap`, or `null` when idle/ready.
+  final String? loadingModelId;
+
+  /// Wall-clock timestamp when [loadingModelId] began loading.
+  final DateTime? loadingStartedAt;
+
+  /// Live upstream loading stage string for [loadingModelId].
+  final String loadingStage;
+
+  /// Whether ComfyUI is currently online (enables quick host-RAM release actions).
+  final bool comfyOnline;
+
+  /// Optional callback freeing cached ComfyUI VRAM and host RAM.
+  final Future<void> Function()? onUnloadComfyUi;
+
+  /// Optional callback restarting ComfyUI to release retained Python/PyTorch host RAM.
+  final Future<void> Function()? onRestartComfyUi;
+
   /// Callback emitting short status feedback to the application footer.
   final void Function(String notice) onNotice;
 
@@ -56,6 +75,12 @@ class MonitorTab extends StatefulWidget {
     required this.decodeTpsHistory,
     required this.cpuHistory,
     required this.logs,
+    this.loadingModelId,
+    this.loadingStartedAt,
+    this.loadingStage = '',
+    this.comfyOnline = false,
+    this.onUnloadComfyUi,
+    this.onRestartComfyUi,
     required this.onNotice,
   });
 
@@ -92,10 +117,37 @@ class _MonitorTabState extends State<MonitorTab> {
                 Expanded(
                   child: Text(
                     'Commit / Pagefile headroom low: only ${latest.commitAvailGiB.toStringAsFixed(1)} GiB remaining '
-                    '(${latest.commitUsedGiB.toStringAsFixed(1)} / ${latest.commitTotalGiB.toStringAsFixed(1)} GiB used — fixed 4 GB pagefile on C:).',
+                    '(${latest.commitUsedGiB.toStringAsFixed(1)} / ${latest.commitTotalGiB.toStringAsFixed(1)} GiB used — '
+                    '~${latest.pagefileTotalGiB.toStringAsFixed(1)} GiB Windows pagefile).',
                     style: const TextStyle(color: AppColors.red, fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                 ),
+                if (widget.comfyOnline && widget.onUnloadComfyUi != null) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.red,
+                      side: BorderSide(color: AppColors.red.withAlpha(150)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                    ),
+                    onPressed: widget.onUnloadComfyUi,
+                    child: const Text('Free ComfyUI RAM', style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+                if (widget.comfyOnline && widget.onRestartComfyUi != null) ...[
+                  const SizedBox(width: 6),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.amber,
+                      side: BorderSide(color: AppColors.amber.withAlpha(150)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                    ),
+                    onPressed: widget.onRestartComfyUi,
+                    child: const Text('Restart ComfyUI', style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
               ],
             ),
           ),
@@ -313,6 +365,11 @@ class _MonitorTabState extends State<MonitorTab> {
       if (v > maxTps) maxTps = v * 1.1;
     }
 
+    final isLlmLoading = widget.loadingModelId != null && widget.loadingModelId!.isNotEmpty;
+    final loadElapsed = isLlmLoading && widget.loadingStartedAt != null
+        ? DateTime.now().difference(widget.loadingStartedAt!).inSeconds.clamp(0, 3600)
+        : 0;
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -327,12 +384,59 @@ class _MonitorTabState extends State<MonitorTab> {
                     const Text('Live LLM Inference (llama-server --metrics)',
                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                     const Spacer(),
-                    if (llm.modelId.isNotEmpty)
+                    if (isLlmLoading)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppColors.amberBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.amber.withAlpha(150)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 11,
+                              height: 11,
+                              child: CircularProgressIndicator(strokeWidth: 1.8, color: AppColors.amber),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Loading ${widget.loadingModelId}${loadElapsed > 0 ? " · ${formatDuration(loadElapsed)}" : ""}',
+                              style: const TextStyle(
+                                color: AppColors.amber,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (llm.modelId.isNotEmpty)
                       StatusPill(label: llm.modelId, color: AppColors.green, background: AppColors.greenBg)
                     else
                       const StatusPill(label: 'No LLM Loaded', color: AppColors.muted),
                   ],
                 ),
+                if (isLlmLoading) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: const LinearProgressIndicator(
+                      minHeight: 6,
+                      backgroundColor: AppColors.amberBg,
+                      color: AppColors.amber,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.loadingStage.isNotEmpty
+                        ? widget.loadingStage
+                        : 'Loading GGUF shards into pinned RAM & VRAM...',
+                    style: const TextStyle(color: AppColors.amber, fontSize: 11.5),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
                 const SizedBox(height: 10),
                 SizedBox(
                   height: 110,

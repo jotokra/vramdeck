@@ -31,8 +31,20 @@ class ModelsBackendsTab extends StatefulWidget {
   /// Catalog of models configured in `llama-swap`.
   final List<ModelInfo> configuredModels;
 
-  /// Identifiers of models currently active on `llama-swap`.
+  /// Identifiers of models currently active (`ready`) on `llama-swap`.
   final List<String> llamaSwapRunning;
+
+  /// Identifier of a model currently loading on `llama-swap`, or `null`.
+  final String? llamaSwapLoadingModel;
+
+  /// Identifier of a model currently unloading on `llama-swap`, or `null`.
+  final String? llamaSwapStoppingModel;
+
+  /// Wall-clock timestamp when [llamaSwapLoadingModel] started loading.
+  final DateTime? llamaSwapLoadingStartedAt;
+
+  /// Latest loading stage parsed from upstream `llama-server` logs.
+  final String llamaSwapLoadingStage;
 
   /// Live system and PyTorch VRAM stats from ComfyUI.
   final ComfySystemStats comfyStats;
@@ -86,6 +98,10 @@ class ModelsBackendsTab extends StatefulWidget {
     required this.comfyHealth,
     required this.configuredModels,
     required this.llamaSwapRunning,
+    this.llamaSwapLoadingModel,
+    this.llamaSwapStoppingModel,
+    this.llamaSwapLoadingStartedAt,
+    this.llamaSwapLoadingStage = '',
     required this.comfyStats,
     required this.yamlPath,
     required this.inventory,
@@ -587,6 +603,14 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
   }
 
   Widget _buildBackendServiceCards() {
+    final loadingId = widget.llamaSwapLoadingModel;
+    final stoppingId = widget.llamaSwapStoppingModel;
+    final isLoading = loadingId != null && loadingId.isNotEmpty;
+    final elapsedSec = isLoading && widget.llamaSwapLoadingStartedAt != null
+        ? DateTime.now().difference(widget.llamaSwapLoadingStartedAt!).inSeconds.clamp(0, 3600)
+        : 0;
+    final elapsedSuffix = elapsedSec > 0 ? ' · ${formatDuration(elapsedSec)}' : '';
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 900;
@@ -595,32 +619,125 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
           subtitle: 'llama.cpp LLMs + stable-diffusion.cpp sd-server',
           health: widget.llamaSwapHealth,
           taskName: 'LocalAI-LlamaSwap',
-          loadedSummary: widget.llamaSwapRunning.isEmpty
-              ? 'Idle — 0 models loaded'
-              : 'Loaded: ${widget.llamaSwapRunning.join(", ")}',
+          loadedSummary: isLoading
+              ? 'Loading: $loadingId$elapsedSuffix'
+              : (stoppingId != null && stoppingId.isNotEmpty
+                  ? 'Unloading: $stoppingId...'
+                  : (widget.llamaSwapRunning.isEmpty
+                      ? 'Idle — 0 models loaded'
+                      : 'Loaded: ${widget.llamaSwapRunning.join(", ")}')),
+          loadedSummaryHighlight: isLoading ? AppColors.amber : null,
           onStart: widget.onStartLlamaSwap,
           onRestart: widget.onRestartLlamaSwap,
           onUnload: widget.onUnloadLlamaSwap,
           onOpenUi: () => _openUrl('http://127.0.0.1:8080/ui/'),
-          extraChild: widget.configuredModels.isEmpty
-              ? null
-              : Wrap(
+          extraChild: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isLoading) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.amberBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.amber.withAlpha(140)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.amber),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Loading $loadingId$elapsedSuffix',
+                              style: const TextStyle(
+                                color: AppColors.amber,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: const LinearProgressIndicator(
+                          minHeight: 5,
+                          backgroundColor: AppColors.panelAlt,
+                          color: AppColors.amber,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        widget.llamaSwapLoadingStage.isNotEmpty
+                            ? widget.llamaSwapLoadingStage
+                            : 'Reading GGUF weights into RAM & VRAM (95B MoE models take ~1m 45s)...',
+                        style: const TextStyle(color: AppColors.text, fontSize: 11),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (widget.configuredModels.isNotEmpty)
+                Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
                     for (final m in widget.configuredModels)
-                      ActionChip(
-                        avatar: Icon(
-                          m.loaded ? Icons.check_circle : Icons.play_arrow_rounded,
-                          size: 15,
-                          color: m.loaded ? AppColors.green : AppColors.muted,
-                        ),
-                        label: Text(m.id, style: const TextStyle(fontSize: 11)),
-                        backgroundColor: m.loaded ? AppColors.greenBg : AppColors.panelAlt,
-                        onPressed: () => m.loaded ? widget.onUnloadLlamaSwap() : widget.onLoadLlamaSwapModel(m.id),
-                      ),
+                      Builder(builder: (_) {
+                        final chipLoading = m.isLoading || m.id == loadingId;
+                        final chipStopping = m.isStopping || m.id == stoppingId;
+                        final busyOther = (isLoading || (stoppingId != null && stoppingId.isNotEmpty)) && !chipLoading;
+                        return ActionChip(
+                          avatar: chipLoading
+                              ? const SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.amber),
+                                )
+                              : chipStopping
+                                  ? const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.muted),
+                                    )
+                                  : Icon(
+                                      m.loaded ? Icons.check_circle : Icons.play_arrow_rounded,
+                                      size: 15,
+                                      color: m.loaded ? AppColors.green : AppColors.muted,
+                                    ),
+                          label: Text(
+                            chipLoading
+                                ? '${m.id} (loading...)'
+                                : (chipStopping ? '${m.id} (unloading...)' : m.id),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: chipLoading ? AppColors.amber : null,
+                              fontWeight: chipLoading ? FontWeight.w600 : null,
+                            ),
+                          ),
+                          backgroundColor: chipLoading
+                              ? AppColors.amberBg
+                              : (m.loaded ? AppColors.greenBg : AppColors.panelAlt),
+                          onPressed: (chipLoading || chipStopping || busyOther)
+                              ? null
+                              : () => m.loaded ? widget.onUnloadLlamaSwap() : widget.onLoadLlamaSwapModel(m.id),
+                        );
+                      }),
                   ],
                 ),
+            ],
+          ),
         );
 
         final comfyCard = _ServiceCard(
@@ -1118,6 +1235,7 @@ class _ServiceCard extends StatelessWidget {
   final BackendHealth health;
   final String taskName;
   final String loadedSummary;
+  final Color? loadedSummaryHighlight;
   final Future<void> Function() onStart;
   final Future<void> Function() onRestart;
   final Future<void> Function() onUnload;
@@ -1130,6 +1248,7 @@ class _ServiceCard extends StatelessWidget {
     required this.health,
     required this.taskName,
     required this.loadedSummary,
+    this.loadedSummaryHighlight,
     required this.onStart,
     required this.onRestart,
     required this.onUnload,
@@ -1169,7 +1288,11 @@ class _ServiceCard extends StatelessWidget {
               runSpacing: 6,
               children: [
                 StatusPill(label: 'Task: $taskName (Detached)', color: AppColors.blue),
-                StatusPill(label: loadedSummary, color: AppColors.muted),
+                StatusPill(
+                  label: loadedSummary,
+                  color: loadedSummaryHighlight ?? AppColors.muted,
+                  background: loadedSummaryHighlight != null ? AppColors.amberBg : AppColors.panelAlt,
+                ),
               ],
             ),
             const SizedBox(height: 12),

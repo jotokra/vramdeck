@@ -191,8 +191,20 @@ class GpuVramArbiter {
     required List<String> llamaSwapRunning,
     required ComfySystemStats comfyStats,
     required ComfyExecutionProgress comfyProgress,
+    String? llamaSwapLoadingModel,
+    String? llamaSwapStoppingModel,
   }) {
     if (_state == ArbiterState.transitioning) return;
+
+    if (llamaSwapLoadingModel != null && llamaSwapLoadingModel.isNotEmpty) {
+      _setState(ArbiterState.llmLoaded, ownerLabel: 'Loading: $llamaSwapLoadingModel');
+      return;
+    }
+
+    if (llamaSwapStoppingModel != null && llamaSwapStoppingModel.isNotEmpty) {
+      _setState(ArbiterState.idle, ownerLabel: 'Unloading: $llamaSwapStoppingModel');
+      return;
+    }
 
     if (comfyProgress.running) {
       final stepInfo = comfyProgress.maxStep > 0
@@ -223,8 +235,16 @@ class GpuVramArbiter {
     _setState(ArbiterState.idle, ownerLabel: 'Idle (0 models)');
   }
 
-  /// Ensures GPU VRAM is safe before loading or chatting with an LLM in llama-swap.
-  Future<ArbiterDecision> ensureReadyForLlm({String targetModelId = ''}) async {
+  /// Ensures GPU VRAM and host RAM are clear before loading or chatting with an
+  /// LLM in `llama-swap`.
+  ///
+  /// When ComfyUI is online and idle, frees its memory whenever PyTorch holds
+  /// significant VRAM (`> 512 MiB`) OR when [freeComfyHostRam] is `true` so
+  /// CPU-offloaded diffusion weights do not starve large MoE LLMs of RAM/commit.
+  Future<ArbiterDecision> ensureReadyForLlm({
+    String targetModelId = '',
+    bool freeComfyHostRam = false,
+  }) async {
     // 1. Never interrupt an active ComfyUI render.
     if (await comfyUi.isBusy()) {
       const msg = 'ComfyUI is actively rendering a job. Wait for it to finish or cancel it before starting an LLM.';
@@ -232,21 +252,26 @@ class GpuVramArbiter {
       return const ArbiterDecision(allowed: false, busyBlocked: true, message: msg);
     }
 
-    // 2. If ComfyUI holds significant VRAM (> 512 MiB), free it automatically.
+    // 2. If ComfyUI holds VRAM (> 512 MiB) or host RAM pressure is high, free it automatically.
     final stats = await comfyUi.fetchSystemStats();
-    if (stats.online && stats.holdsSignificantVram) {
+    if (stats.online && (stats.holdsSignificantVram || freeComfyHostRam)) {
+      final reason = stats.holdsSignificantVram
+          ? 'Freeing ComfyUI VRAM (${stats.torchVramTotalGiB.toStringAsFixed(1)} GiB)...'
+          : 'Freeing cached ComfyUI host RAM before loading $targetModelId...';
       _setState(
         ArbiterState.transitioning,
         ownerLabel: 'Transitioning -> LLM',
-        detail: 'Freeing ComfyUI VRAM (${stats.torchVramTotalGiB.toStringAsFixed(1)} GiB)...',
+        detail: reason,
       );
-      _log('Auto-unloading ComfyUI (${stats.torchVramTotalGiB.toStringAsFixed(1)} GiB) before LLM "$targetModelId"...');
+      _log('Auto-unloading ComfyUI (${stats.torchVramTotalGiB.toStringAsFixed(1)} GiB VRAM, hostRam=$freeComfyHostRam) before LLM "$targetModelId"...');
       try {
         await comfyUi.unloadAll();
-        await _waitForComfyVramDrop();
+        if (stats.holdsSignificantVram) {
+          await _waitForComfyVramDrop();
+        }
       } catch (e) {
-        _setState(ArbiterState.idle);
-        return ArbiterDecision(allowed: false, message: 'Failed to free ComfyUI VRAM: $e');
+        _setState(ArbiterState.idle, detail: '');
+        return ArbiterDecision(allowed: false, message: 'Failed to free ComfyUI memory: $e');
       }
     }
 
@@ -264,14 +289,44 @@ class GpuVramArbiter {
         await llamaSwap.unloadAll();
         await _waitForLlamaSwapUnload();
       } catch (e) {
-        _setState(ArbiterState.idle);
+        _setState(ArbiterState.idle, detail: '');
         return ArbiterDecision(allowed: false, message: 'Failed to unload sd-server: $e');
       }
     }
 
+    // 4. If a DIFFERENT LLM is currently loaded in llama-swap, verify it is not
+    // actively streaming and unload it cleanly first so the swap starts cleanly.
+    final otherLlms = running.where((id) => !isLikelyImageModelId(id) && (targetModelId.isEmpty || id != targetModelId)).toList();
+    if (otherLlms.isNotEmpty) {
+      for (final otherId in otherLlms) {
+        final slots = await llamaSwap.fetchSlots(otherId);
+        if (slots.any((s) => s.isProcessing)) {
+          final msg = 'LLM "$otherId" is actively streaming a response. Wait until it finishes before switching to "$targetModelId".';
+          _log('BLOCKED LLM switch ($targetModelId): $msg');
+          return ArbiterDecision(allowed: false, busyBlocked: true, message: msg);
+        }
+      }
+      _setState(
+        ArbiterState.transitioning,
+        ownerLabel: 'Unloading ${otherLlms.first}...',
+        detail: 'Unloading ${otherLlms.join(", ")} before loading $targetModelId...',
+      );
+      _log('Auto-unloading previous idle LLM [${otherLlms.join(", ")}] before loading "$targetModelId"...');
+      try {
+        await llamaSwap.unloadAll();
+        await _waitForLlamaSwapUnload();
+      } catch (e) {
+        _setState(ArbiterState.idle, detail: '');
+        return ArbiterDecision(allowed: false, message: 'Failed to unload ${otherLlms.first}: $e');
+      }
+    }
+
+    final alreadyLoaded = running.contains(targetModelId);
     _setState(
       ArbiterState.llmLoaded,
-      ownerLabel: targetModelId.isNotEmpty ? 'LLM: $targetModelId' : 'LLM Ready',
+      ownerLabel: targetModelId.isNotEmpty
+          ? (alreadyLoaded ? 'LLM: $targetModelId' : 'Loading: $targetModelId')
+          : 'LLM Ready',
       detail: '',
     );
     return const ArbiterDecision(allowed: true, message: 'GPU ready for LLM');

@@ -171,6 +171,12 @@ class ModelInfo {
   /// Whether [id] identifies an uncensored variant.
   bool get isUncensored => id.toLowerCase().contains('uncensored');
 
+  /// Whether this model is currently starting up or loading weights into memory.
+  bool get isLoading => runtimeState == 'starting' || runtimeState == 'loading';
+
+  /// Whether this model is currently shutting down / unloading.
+  bool get isStopping => runtimeState == 'stopping';
+
   /// Pretty-printed JSON representation of [raw].
   String get prettyJson => const JsonEncoder.withIndent('  ').convert(raw);
 }
@@ -200,6 +206,15 @@ class RunningInfo {
     this.command = '',
     this.ttl = 0,
   });
+
+  /// Whether this running process is ready to serve inference requests.
+  bool get isReady => state == 'ready' || state == 'loaded';
+
+  /// Whether this running process is still starting up / loading weights.
+  bool get isStarting => state == 'starting' || state == 'loading';
+
+  /// Whether this running process is currently unloading / terminating.
+  bool get isStopping => state == 'stopping';
 }
 
 /// Named configuration profile returned by `llama-swap`.
@@ -685,6 +700,9 @@ class NativeTelemetrySample {
 
   /// Currently committed virtual memory in GiB.
   double get commitUsedGiB => (commitTotalGiB - commitAvailGiB).clamp(0, commitTotalGiB);
+
+  /// Estimated Windows pagefile size (`commitTotalGiB - ramTotalGiB`) in GiB.
+  double get pagefileTotalGiB => (commitTotalGiB - ramTotalGiB).clamp(0, commitTotalGiB);
 
   /// Percentage of [commitTotalGiB] currently committed (`0.0` to `100.0`).
   double get commitPercent => commitTotalGiB > 0 ? (commitUsedGiB / commitTotalGiB * 100).clamp(0, 100) : 0;

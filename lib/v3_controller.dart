@@ -210,6 +210,8 @@ class ControlPlaneController extends ChangeNotifier {
       llamaSwapRunning: llamaSwap.currentLoadedModels,
       comfyStats: comfyUi.systemStats,
       comfyProgress: comfyUi.progress,
+      llamaSwapLoadingModel: llamaSwap.loadingModelId,
+      llamaSwapStoppingModel: llamaSwap.stoppingModelId,
     );
   }
 
@@ -312,16 +314,27 @@ class ControlPlaneController extends ChangeNotifier {
   }
 
   /// Coordinates GPU ownership through [arbiter] and warms [modelId] on `llama-swap`.
+  ///
+  /// Guards against concurrent duplicate loads and frees idle ComfyUI host RAM
+  /// before loading large LLMs so pagefile/commit stays healthy.
   Future<void> loadLlamaSwapModel(String modelId) async {
+    if (llamaSwap.loadingModelId != null) {
+      setError('Already loading "${llamaSwap.loadingModelId}". Wait for it to finish or click Unload VRAM first.');
+      return;
+    }
     final isImg = llamaSwap.currentModels.any((m) => m.id == modelId && m.isImageModel);
+    final commitAvail = latestTelemetry?.commitAvailGiB ?? 999.0;
     final decision = isImg
         ? await arbiter.ensureReadyForSdServer(modelId: modelId)
-        : await arbiter.ensureReadyForLlm(targetModelId: modelId);
+        : await arbiter.ensureReadyForLlm(
+            targetModelId: modelId,
+            freeComfyHostRam: commitAvail < 24.0 || comfyUi.systemStats.online,
+          );
     if (!decision.allowed) {
       setError(decision.message);
       return;
     }
-    setNotice('Loading $modelId...');
+    setNotice('Loading $modelId (large MoE models take ~1-2 min to load into pinned RAM/VRAM)...');
     try {
       await llamaSwap.loadModel(modelId);
       setNotice('Loaded $modelId');

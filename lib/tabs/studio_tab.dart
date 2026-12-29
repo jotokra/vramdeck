@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
+import '../parsers.dart';
 import '../services/comfy_workflows.dart';
 import '../services/comfyui_adapter.dart';
 import '../services/llama_swap_adapter.dart';
@@ -281,7 +282,10 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
       _lastStudioError = null;
       _chatUserCancelled = false;
     });
-    final decision = await widget.arbiter.ensureReadyForLlm(targetModelId: _chatModel);
+    final decision = await widget.arbiter.ensureReadyForLlm(
+      targetModelId: _chatModel,
+      freeComfyHostRam: true,
+    );
     if (!decision.allowed) {
       if (mounted) setState(() => _arbiterWarning = decision.message);
       widget.onError(decision.message);
@@ -696,6 +700,11 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     if (!models.contains(_chatModel)) _chatModel = models.first;
     final uncensored = _chatModel.toLowerCase().contains('uncensored');
 
+    final loadingId = widget.llamaSwap.loadingModelId;
+    final loadingElapsed = loadingId != null && widget.llamaSwap.loadingStartedAt != null
+        ? DateTime.now().difference(widget.llamaSwap.loadingStartedAt!).inSeconds.clamp(0, 3600)
+        : 0;
+
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -724,6 +733,50 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
               ),
             ],
           ),
+          if (loadingId != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.amberBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.amber.withAlpha(150)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.amber),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Loading $loadingId${loadingElapsed > 0 ? " · ${formatDuration(loadingElapsed)}" : ""}'
+                          '${widget.llamaSwap.loadingStage.isNotEmpty ? " — ${widget.llamaSwap.loadingStage}" : ""}',
+                          style: const TextStyle(color: AppColors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: const LinearProgressIndicator(
+                      minHeight: 4,
+                      backgroundColor: AppColors.panelAlt,
+                      color: AppColors.amber,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Expanded(
             child: Container(

@@ -4,17 +4,27 @@ library;
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../parsers.dart';
 import '../theme.dart';
 
 /// Compact live status bar surfacing GPU VRAM/temperature/power, DDR5 RAM and
-/// commit headroom, active GPU owner badge, backend health indicators, and a
-/// global **Free All VRAM** button.
+/// commit headroom, active GPU owner badge, model loading progress, backend
+/// health indicators, and a global **Free All VRAM** button.
 class PersistentTelemetryStrip extends StatelessWidget {
   /// Latest 1 Hz native hardware telemetry sample, or `null` while initializing.
   final NativeTelemetrySample? telemetry;
 
   /// Human-readable GPU ownership label from the VRAM arbiter.
   final String gpuOwnerLabel;
+
+  /// Model ID currently loading into RAM/VRAM on `llama-swap`, or `null`.
+  final String? loadingModelId;
+
+  /// Wall-clock timestamp when [loadingModelId] began loading, or `null`.
+  final DateTime? loadingStartedAt;
+
+  /// Latest upstream loading stage message for [loadingModelId].
+  final String loadingStage;
 
   /// Whether `llama-swap` (`:8080`) is currently reachable.
   final bool llamaSwapOnline;
@@ -36,6 +46,9 @@ class PersistentTelemetryStrip extends StatelessWidget {
     super.key,
     required this.telemetry,
     required this.gpuOwnerLabel,
+    this.loadingModelId,
+    this.loadingStartedAt,
+    this.loadingStage = '',
     required this.llamaSwapOnline,
     required this.comfyOnline,
     required this.freeingVram,
@@ -72,53 +85,107 @@ class PersistentTelemetryStrip extends StatelessWidget {
             ? 'DDR5 ${t.ramUsedGiB.toStringAsFixed(1)}/${t.ramTotalGiB.toStringAsFixed(1)} GB · LOW COMMIT ${t.commitAvailGiB.toStringAsFixed(1)} GB!'
             : 'DDR5 ${t.ramUsedGiB.toStringAsFixed(1)} / ${t.ramTotalGiB.toStringAsFixed(1)} GB';
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: const BoxDecoration(
-        color: AppColors.panel,
-        border: Border(bottom: BorderSide(color: AppColors.border)),
-      ),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          const Row(
-            mainAxisSize: MainAxisSize.min,
+    final isModelLoading = loadingModelId != null && loadingModelId!.isNotEmpty;
+    final elapsedSec = isModelLoading && loadingStartedAt != null
+        ? DateTime.now().difference(loadingStartedAt!).inSeconds.clamp(0, 3600)
+        : 0;
+    final loadingElapsed = elapsedSec > 0 ? ' · ${formatDuration(elapsedSec)}' : '';
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.panel,
+            border: isModelLoading
+                ? null
+                : const Border(bottom: BorderSide(color: AppColors.border)),
+          ),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('VramDeck', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              SizedBox(width: 6),
-              StatusPill(label: 'v3', color: AppColors.accent, background: AppColors.accentBg),
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('VramDeck', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  SizedBox(width: 6),
+                  StatusPill(label: 'v3', color: AppColors.accent, background: AppColors.accentBg),
+                ],
+              ),
+              StatusPill(label: gpuLabel, color: gpuCol, background: gpuBg),
+              StatusPill(label: ramLabel, color: ramCol, background: ramBg),
+              if (isModelLoading)
+                Tooltip(
+                  message: loadingStage.isNotEmpty
+                      ? loadingStage
+                      : 'Loading $loadingModelId into RAM/VRAM...',
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.amberBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.amber.withAlpha(150)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 11,
+                          height: 11,
+                          child: CircularProgressIndicator(strokeWidth: 1.8, color: AppColors.amber),
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          'Loading: $loadingModelId$loadingElapsed',
+                          style: const TextStyle(
+                            color: AppColors.amber,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                StatusPill(
+                  label: gpuOwnerLabel,
+                  color: gpuOwnerLabel.startsWith('Idle') ? AppColors.muted : AppColors.accent,
+                  background: gpuOwnerLabel.startsWith('Idle') ? AppColors.panelAlt : AppColors.accentBg,
+                ),
+              _HealthDot(label: ':8080', online: llamaSwapOnline),
+              _HealthDot(label: ':8188', online: comfyOnline),
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.redBg,
+                  foregroundColor: AppColors.red,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  minimumSize: Size.zero,
+                ),
+                onPressed: freeingVram ? null : onFreeAllVram,
+                icon: Icon(freeingVram ? Icons.hourglass_top : Icons.cleaning_services_outlined, size: 15),
+                label: Text(freeingVram ? 'Freeing...' : 'Free All VRAM', style: const TextStyle(fontSize: 12)),
+              ),
+              IconButton(
+                tooltip: 'Refresh backends',
+                visualDensity: VisualDensity.compact,
+                onPressed: onRefreshAll,
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
             ],
           ),
-          StatusPill(label: gpuLabel, color: gpuCol, background: gpuBg),
-          StatusPill(label: ramLabel, color: ramCol, background: ramBg),
-          StatusPill(
-            label: gpuOwnerLabel,
-            color: gpuOwnerLabel.startsWith('Idle') ? AppColors.muted : AppColors.accent,
-            background: gpuOwnerLabel.startsWith('Idle') ? AppColors.panelAlt : AppColors.accentBg,
+        ),
+        if (isModelLoading)
+          const LinearProgressIndicator(
+            minHeight: 3,
+            backgroundColor: AppColors.amberBg,
+            color: AppColors.amber,
           ),
-          _HealthDot(label: ':8080', online: llamaSwapOnline),
-          _HealthDot(label: ':8188', online: comfyOnline),
-          FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.redBg,
-              foregroundColor: AppColors.red,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: Size.zero,
-            ),
-            onPressed: freeingVram ? null : onFreeAllVram,
-            icon: Icon(freeingVram ? Icons.hourglass_top : Icons.cleaning_services_outlined, size: 15),
-            label: Text(freeingVram ? 'Freeing...' : 'Free All VRAM', style: const TextStyle(fontSize: 12)),
-          ),
-          IconButton(
-            tooltip: 'Refresh backends',
-            visualDensity: VisualDensity.compact,
-            onPressed: onRefreshAll,
-            icon: const Icon(Icons.refresh, size: 18),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }
