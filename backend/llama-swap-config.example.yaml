@@ -1,0 +1,151 @@
+# VramDeck Starter llama-swap Configuration Template
+#
+# Copy to <VRAMDECK_AI_ROOT>\llama-swap-config.yaml (default: D:\AI\llama-swap-config.yaml)
+# and adjust `ai_root` / model paths in `macros:` to match your local installation.
+#
+# Reference hardware profile: 16 GB NVIDIA GPU (e.g. RTX 4080 SUPER) + 64 GB System RAM.
+# For smaller GPUs or 32 GB RAM machines, swap the GGUF model paths to a smaller
+# model (e.g. Qwen3-32B / Gemma-3-27B / Mistral-Small) and lower `-c` context size.
+#
+# Web UI:         http://127.0.0.1:8080/ui/
+# OpenAI API:     http://127.0.0.1:8080/v1
+# Anthropic API:  http://127.0.0.1:8080/v1/messages
+
+healthCheckTimeout: 300
+logLevel: info
+startPort: 10001
+
+macros:
+  llama_server: 'D:\AI\bin\llama-cpp\llama-server.exe'
+  sd_server: 'D:\AI\bin\sd-cpp\sd-server.exe'
+  mistral5_model: 'D:\AI\models\mistral-5-nano\UD-Q4_K_XL\NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf'
+  mistral5_uncensored_model: 'D:\AI\models\mistral-5-nano-uncensored\NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE\NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE-00001-of-00002.gguf'
+  mistral5_mtp: 'D:\AI\models\mistral-5-nano\mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf'
+
+  # Hybrid MoE flags tuned for 16 GB VRAM + 64 GB DDR5 + 8-core/16-thread CPU.
+  # `--metrics` enables VramDeck's live tok/s & KV-cache gauges in the Monitor tab.
+  # `--reasoning-preserve --jinja` cleanly separates thinking tokens in Quick Studio Chat.
+  mistral5_common_flags: >-
+    --host 127.0.0.1 --port ${PORT}
+    --fit off -ngl 99
+    --moe-cache-fit
+    --moe-cache-cpu-share 0.50
+    --fit-target 1536
+    -c 131072
+    -fa on
+    -ctk q8_0 -ctv q8_0
+    -t 8 -tb 14
+    -np 1
+    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.005
+    --reasoning-preserve
+    --jinja
+    --metrics
+
+  mistral5_base_args: >-
+    -m ${mistral5_model} ${mistral5_common_flags}
+
+  mistral5_uncensored_args: >-
+    -m ${mistral5_uncensored_model} ${mistral5_common_flags}
+    --chat-template-file D:\AI\bin\llama-cpp\mistralai-NemoChonk.jinja
+
+models:
+  # Default everyday + coding profile (balanced reasoning effort = high)
+  mistral-5-nano:
+    aliases:
+      - "NemoChonk-Nano-95B-A7B-Preview"
+      - "mistral-5-nano-high"
+    cmd: >-
+      ${llama_server} ${mistral5_base_args} --reasoning-effort high
+    ttl: 900
+    unloadTimeout: 30
+
+  # Deep architecture / multi-file debugging (reasoning effort = max)
+  mistral-5-nano-max:
+    cmd: >-
+      ${llama_server} ${mistral5_base_args} --reasoning-effort max
+    ttl: 900
+    unloadTimeout: 30
+
+  # Fast chat / quick edits (reasoning effort = low)
+  mistral-5-nano-fast:
+    aliases:
+      - "mistral-5-nano-low"
+    cmd: >-
+      ${llama_server} ${mistral5_base_args} --reasoning-effort low
+    ttl: 900
+    unloadTimeout: 30
+
+  # Optional MTP speculative decoding profile
+  mistral-5-nano-mtp:
+    cmd: >-
+      ${llama_server} ${mistral5_base_args}
+      -md ${mistral5_mtp}
+      --spec-type draft-mtp
+      --spec-draft-n-max 3
+      -ngld 99
+      --reasoning-effort high
+    ttl: 900
+    unloadTimeout: 30
+
+  # --- Uncensored Mistral 5 Nano (MXFP4_MOE) ---
+  mistral-5-nano-uncensored:
+    aliases:
+      - "NemoChonk-Nano-95B-A7B-Preview-Uncensored"
+      - "mistral-5-nano-uncensored-high"
+    cmd: >-
+      ${llama_server} ${mistral5_uncensored_args} --reasoning-effort high
+    ttl: 900
+    unloadTimeout: 30
+
+  mistral-5-nano-uncensored-fast:
+    aliases:
+      - "mistral-5-nano-uncensored-low"
+    cmd: >-
+      ${llama_server} ${mistral5_uncensored_args} --reasoning-effort low
+    ttl: 900
+    unloadTimeout: 30
+
+  mistral-5-nano-uncensored-max:
+    cmd: >-
+      ${llama_server} ${mistral5_uncensored_args} --reasoning-effort max
+    ttl: 900
+    unloadTimeout: 30
+
+  # --- Fast OpenAI /v1/images/generations via stable-diffusion.cpp (sd-server) ---
+  flux-3-klein-uncensored:
+    aliases:
+      - "flux-3-klein"
+      - "FLUX-3-Image-Klein"
+    checkEndpoint: /v1/models
+    cmd: >-
+      ${sd_server}
+      --listen-ip 127.0.0.1 --listen-port ${PORT}
+      --diffusion-model D:\AI\ComfyUI\models\unet\FLUX-3-Image-Klein-Q8_0.gguf
+      --llm D:\AI\ComfyUI\models\text_encoders\Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf
+      --vae D:\AI\ComfyUI\models\vae\ae.safetensors
+      --attn-type flash,diffusion=sage
+      --offload-to-cpu
+      --steps 16 --cfg-scale 1.0 --sampling-method euler
+      -W 1024 -H 1024
+    ttl: 300
+    unloadTimeout: 15
+
+  qwen-image-2.1-uncensored:
+    aliases:
+      - "qwen-image-2.1"
+      - "qwen-image-2.1-omni"
+    checkEndpoint: /v1/models
+    cmd: >-
+      ${sd_server}
+      --listen-ip 127.0.0.1 --listen-port ${PORT}
+      --diffusion-model D:\AI\ComfyUI\models\unet\qwen-image-2.1-omni-v0.2-Q6_K.gguf
+      --llm D:\AI\ComfyUI\models\text_encoders\Qwen-Image-2.1-Turbo-Uncensored-AD-Q6_K.gguf
+      --llm_vision D:\AI\ComfyUI\models\text_encoders\mmproj-Qwen-Image-2.1-Turbo-Uncensored-F16.gguf
+      --vae D:\AI\ComfyUI\models\vae\qwen_image_2.1_vae_bf16.safetensors
+      --lora-model-dir D:\AI\ComfyUI\models\loras
+      --attn-type flash,diffusion=sage
+      --offload-to-cpu
+      --steps 35 --cfg-scale 5.0 --sampling-method er_sde --scheduler simple
+      -W 1024 -H 1024
+    ttl: 300
+    unloadTimeout: 15

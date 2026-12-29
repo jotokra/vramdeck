@@ -23,3 +23,8 @@ windows/flutter/ephemeral/
 
 # Backup files created by local config editors
 *.bak
+
+# Python bytecode
+__pycache__/
+*.pyc
+

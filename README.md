@@ -16,9 +16,9 @@
 - **Zero third-party GPU/sysinfo plugins** — runs in a background Dart `Isolate` (1 Hz) calling Windows DLLs directly via `dart:ffi`:
   - **`nvml.dll`**: GPU utilization, VRAM used/total, temperature, power draw & limit, graphics/memory clocks, fan speed (with `nvidia-smi` fallback).
   - **`pdh.dll`**: Per-process dedicated GPU VRAM on Windows WDDM (`\GPU Process Memory(*)\Dedicated Usage`) bucketed into **`llama-server`**, **`ComfyUI`**, **`sd-server`**, and **`Desktop / Other`**.
-  - **`kernel32.dll`**: System RAM, commit/pagefile headroom (with low-commit warning banner for fixed-pagefile MoE setups), and drive free space.
-- **Live Inference Telemetry**: Parses `llama-swap` SSE (`/api/events`, `/logs/stream`), host `/metrics`, upstream `llama-server --metrics` (prompt/decode tok/s, 128K KV-cache utilization, active slots), and ComfyUI WebSocket progress + live latent previews.
-- **Unified Log Console**: Filterable, searchable, copyable stream across `llama-swap`, `ComfyUI`, and `arbiter`.
+  - **`kernel32.dll`**: System RAM, live Windows commit/pagefile headroom (with low-commit alert + one-click **Free ComfyUI RAM** / **Restart ComfyUI** recovery actions), and drive free space.
+- **Live Model Loading & Inference Telemetry**: Parses `llama-swap` SSE (`/api/events`, `/logs/stream`, `/logs/stream/upstream`), host `/metrics`, direct-loopback `llama-server --metrics` (prompt/decode tok/s, 128K KV-cache utilization, active slots), and ComfyUI WebSocket progress, `execution_error` tracebacks, and live latent previews. Displays live animated model-loading progress, elapsed time, and upstream loading stage across the persistent header strip, Models, Monitor, and Studio Chat views.
+- **Unified Log Console**: Filterable, searchable, selectable, and copyable stream across `llama-swap` (proxy + upstream), `ComfyUI` (stdout + `comfyui.err.log` stderr + WebSocket errors), `arbiter`, and `system`.
 
 ### 2. Automatic GPU VRAM Arbiter (`GpuVramArbiter`)
 - Coordinates exclusive VRAM ownership across large MoE LLMs, `sd-server`, and ComfyUI video/image pipelines to prevent OOM crashes:
@@ -59,6 +59,36 @@ flowchart LR
     CTRL --> SYNC["HarnessSyncService\n(YAML · pi · Vibe · Goose)"]
     CTRL --> INV["ModelInventory + GgufHeader\n+ HfDownloaderService"]
 ```
+
+---
+
+## Backend Setup & Installation (Full Working Stack)
+
+VramDeck includes ready-to-use detached launcher scripts, a starter `llama-swap` configuration template, a ComfyUI + CUDA + SageAttention bootstrapper, a compatibility patcher, and an `hf_xet` model pack downloader under [`backend/`](backend/):
+
+| File | Purpose |
+| --- | --- |
+| [`docs/BACKEND_SETUP.md`](docs/BACKEND_SETUP.md) | Complete step-by-step installation guide (binaries, ComfyUI nodes, models, Scheduled Tasks, troubleshooting) |
+| [`backend/install-backend.ps1`](backend/install-backend.ps1) | Automated Windows bootstrapper (`D:\AI` scaffold, `hf_xet` venv, ComfyUI + CUDA + SageAttention + custom nodes, Scheduled Tasks, binary checklist) |
+| [`backend/llama-swap-config.example.yaml`](backend/llama-swap-config.example.yaml) | Commented starter `llama-swap` preset configuration (`llama-server` + `sd-server` with `--metrics` & `--reasoning-preserve`) |
+| [`backend/launch-hidden.vbs`](backend/launch-hidden.vbs), [`backend/start-llama-swap-bg.ps1`](backend/start-llama-swap-bg.ps1), [`backend/start-comfyui-bg.ps1`](backend/start-comfyui-bg.ps1) | Windowless detached launchers with port guards and stdout/stderr log rotation |
+| [`backend/download_models.py`](backend/download_models.py) | Modular high-speed `hf_xet` downloader (`--pack qwen-image`, `ltx25`, `flux`, `wan22`, `llm`, `llm-uncensored`, `media`, `all`) |
+| [`backend/patch_comfyui_gguf_loader.py`](backend/patch_comfyui_gguf_loader.py) | Idempotent patch for `ComfyUI-GGUF-Loader` (`qwen_image21` + Gemma-4 RMSNorm fix for LTX-2.5) |
+
+### Quick Backend Bootstrap
+
+```powershell
+# 1. Scaffold D:\AI, install launchers, hf_xet venv, ComfyUI + custom nodes, and register logon tasks
+powershell -ExecutionPolicy Bypass -File .\backend\install-backend.ps1 -AiRoot D:\AI -RegisterTasks
+
+# 2. Place llama-swap.exe, llama-server.exe (CUDA), sd-server.exe (CUDA), and ffmpeg.exe into D:\AI\bin\
+#    (exact download links are printed by install-backend.ps1 and listed in docs/BACKEND_SETUP.md)
+
+# 3. Download desired model packs (or use VramDeck's built-in Models -> Hugging Face tab)
+D:\AI\venv\Scripts\python.exe D:\AI\download_models.py --pack qwen-image --pack ltx25
+```
+
+See **[`docs/BACKEND_SETUP.md`](docs/BACKEND_SETUP.md)** for full instructions, binary links, and hardware sizing tips.
 
 ---
 
