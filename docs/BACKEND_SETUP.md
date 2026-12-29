@@ -45,7 +45,7 @@ D:\AI\                                 # $env:VRAMDECK_AI_ROOT (default)
 │   ├── llama_cache\
 │   ├── huggingface\
 │   ├── mistral-5-nano\                # LLM GGUF weights
-│   └── mistral-5-nano-uncensored\
+│   └── mistral-5-nano-unbound\        # Abliterated Mistral-5-Nano Unbound GGUF weights
 ├── outputs\                           # Quick Studio sd-server image outputs
 └── ComfyUI\                           # ComfyUI + .venv + custom_nodes + models + output
     ├── .venv\Scripts\python.exe
@@ -138,7 +138,7 @@ D:\AI\venv\Scripts\python.exe D:\AI\download_models.py --pack media
 | `ltx25` | LTX-2.5 Uncensored v1.1 Q4_K_M + Gemma-4 12B Q6_K + Video/Audio VAEs + 2× Upscaler | ~23 GiB | Multi-scene T2V/I2V + synchronized audio |
 | `wan22` | Wan 2.2 I2V A14B LightX2V 4-Step (High + Low Noise Q4_K_M) + UMT5-XXL FP8 + VAE | ~26 GiB | Keep `<= 1280×768` & `<= 73–97` frames on 16 GB VRAM |
 | `llm` | NemoChonk-Nano-95B-A7B-Preview UD-Q4_K_XL + MTP Q8_0 | ~53 GiB | Requires 16 GB VRAM + 64 GB RAM (`--moe-cache-fit`) |
-| `llm-uncensored` | NemoChonk-Nano-95B-A7B-Preview Uncensored MXFP4_MOE | ~50 GiB | Requires 16 GB VRAM + 64 GB RAM |
+| `llm-uncensored` | `nokeepai/Mistral-5-Nano-95B-A7B-Unbound-GGUF` (`MXFP4_MOE`, 2 shards) | ~50 GiB | Requires 16 GB VRAM + 64 GB RAM (benchmark-verified abliteration) |
 
 > **Using Different / Smaller LLMs?** Download any `.gguf` via VramDeck's **Models** tab, click **New Preset** in the visual `llama-swap-config.yaml` editor, and make sure `--metrics` is enabled so VramDeck's live `tok/s` and KV-cache gauges work.
 

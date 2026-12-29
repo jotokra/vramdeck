@@ -19,7 +19,7 @@ macros:
   llama_server: 'D:\AI\bin\llama-cpp\llama-server.exe'
   sd_server: 'D:\AI\bin\sd-cpp\sd-server.exe'
   mistral5_model: 'D:\AI\models\mistral-5-nano\UD-Q4_K_XL\NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf'
-  mistral5_uncensored_model: 'D:\AI\models\mistral-5-nano-uncensored\NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE\NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE-00001-of-00002.gguf'
+  mistral5_uncensored_model: 'D:\AI\models\mistral-5-nano-unbound\MXFP4_MOE\Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf'
   mistral5_mtp: 'D:\AI\models\mistral-5-nano\mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf'
 
   # Hybrid MoE flags tuned for 16 GB VRAM + 64 GB DDR5 + 8-core/16-thread CPU.
@@ -87,7 +87,7 @@ models:
     ttl: 900
     unloadTimeout: 30
 
-  # --- Uncensored Mistral 5 Nano (MXFP4_MOE) ---
+  # --- nokeepai Mistral 5 Nano Unbound (MXFP4_MOE, 49.72 GiB) ---
   mistral-5-nano-uncensored:
     aliases:
       - "NemoChonk-Nano-95B-A7B-Preview-Uncensored"

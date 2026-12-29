@@ -88,12 +88,12 @@ def download_llm_pack(ai_root: str, pack: str) -> None:
             max_workers=8,
         )
     elif pack == "llm-uncensored":
-        dst = os.path.join(ai_root, "models", "mistral-5-nano-uncensored")
-        print("Downloading AtomicChat NemoChonk Uncensored MXFP4_MOE (~49.7 GiB)...", flush=True)
+        dst = os.path.join(ai_root, "models", "mistral-5-nano-unbound")
+        print("Downloading nokeepai Mistral-5-Nano-95B-A7B-Unbound MXFP4_MOE (~49.72 GiB)...", flush=True)
         snapshot_download(
-            repo_id="AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF",
+            repo_id="nokeepai/Mistral-5-Nano-95B-A7B-Unbound-GGUF",
             local_dir=dst,
-            allow_patterns=["NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE/*.gguf"],
+            allow_patterns=["MXFP4_MOE/*.gguf"],
             max_workers=8,
         )
 
