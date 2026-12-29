@@ -79,8 +79,12 @@ class LocalAiPaths {
   /// Output directory for images generated directly via `sd-server` in Quick Studio.
   static String get studioOutputDir => p.join(aiRoot, 'outputs');
 
-  /// Primary ComfyUI background log path written by `start-comfyui-bg.ps1`.
+  /// Primary ComfyUI stdout log path written by `start-comfyui-bg.ps1`.
   static String get comfyLogPrimary => p.join(aiRoot, 'logs', 'comfyui.log');
+
+  /// Primary ComfyUI stderr log path written by `start-comfyui-bg.ps1`, where
+  /// Python logging, PyTorch OOM reports, and execution tracebacks are written.
+  static String get comfyErrLogPrimary => p.join(aiRoot, 'logs', 'comfyui.err.log');
 
   /// Fallback ComfyUI log path written directly by ComfyUI's built-in logger.
   static String get comfyLogFallback => p.join(aiRoot, 'ComfyUI', 'user', 'comfyui_8188.log');

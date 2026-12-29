@@ -48,6 +48,12 @@ class QuickStudioTab extends StatefulWidget {
   /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
 
+  /// Callback reporting errors in red in the footer and appending them to Monitor logs.
+  final void Function(String error) onError;
+
+  /// Optional callback navigating directly to the Monitor tab log console.
+  final VoidCallback? onOpenLogs;
+
   /// Callback notifying the parent shell that a new image or video was saved.
   final VoidCallback onMediaGenerated;
 
@@ -69,6 +75,8 @@ class QuickStudioTab extends StatefulWidget {
     required this.arbiter,
     required this.comfyProgress,
     required this.onNotice,
+    required this.onError,
+    this.onOpenLogs,
     required this.onMediaGenerated,
     required this.onSendToVideoI2v,
     required this.onSendToImageEdit,
@@ -112,6 +120,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
   int _subTab = 0; // 0=Chat, 1=Image, 2=Video
   int _lastHandledSeq = -1;
   String? _arbiterWarning;
+  String? _lastStudioError;
 
   // --- Chat state ---
   String _chatModel = 'mistral-5-nano-fast';
@@ -119,6 +128,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
   final _chatScrollCtrl = ScrollController();
   final List<ChatMessage> _messages = [];
   bool _chatStreaming = false;
+  bool _chatUserCancelled = false;
   http.Client? _chatCancelClient;
 
   // --- Image state ---
@@ -248,6 +258,16 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     });
   }
 
+  String _cleanError(Object error) {
+    final raw = error.toString().trim();
+    return raw.startsWith('Exception: ') ? raw.substring('Exception: '.length) : raw;
+  }
+
+  void _reportStudioError(String message) {
+    if (mounted) setState(() => _lastStudioError = message);
+    widget.onError(message);
+  }
+
   // -------------------------------------------------------------------------
   // Chat Actions
   // -------------------------------------------------------------------------
@@ -256,11 +276,15 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     final text = _chatInputCtrl.text.trim();
     if (text.isEmpty || _chatStreaming) return;
 
-    setState(() => _arbiterWarning = null);
+    setState(() {
+      _arbiterWarning = null;
+      _lastStudioError = null;
+      _chatUserCancelled = false;
+    });
     final decision = await widget.arbiter.ensureReadyForLlm(targetModelId: _chatModel);
     if (!decision.allowed) {
       if (mounted) setState(() => _arbiterWarning = decision.message);
-      widget.onNotice(decision.message);
+      widget.onError(decision.message);
       return;
     }
 
@@ -307,11 +331,18 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
         _scrollChatToBottom();
       }
     } catch (e) {
+      if (!_chatUserCancelled) {
+        final msg = 'Chat generation failed: ${_cleanError(e)}';
+        _reportStudioError(msg);
+      }
       if (mounted) {
         final idx = _messages.indexWhere((m) => m.id == asstId);
         if (idx >= 0 && _messages[idx].content.isEmpty) {
           setState(() {
-            _messages[idx] = _messages[idx].copyWith(content: '[Stopped / Error: $e]', streaming: false);
+            _messages[idx] = _messages[idx].copyWith(
+              content: _chatUserCancelled ? '[Stopped]' : '[Error: ${_cleanError(e)}]',
+              streaming: false,
+            );
           });
         }
       }
@@ -329,6 +360,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
   }
 
   void _stopChat() {
+    _chatUserCancelled = true;
     _chatCancelClient?.close();
     _chatCancelClient = null;
     setState(() => _chatStreaming = false);
@@ -362,6 +394,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     setState(() {
       _imgGenerating = true;
       _arbiterWarning = null;
+      _lastStudioError = null;
     });
 
     try {
@@ -370,7 +403,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
         final decision = await widget.arbiter.ensureReadyForSdServer(modelId: modelId);
         if (!decision.allowed) {
           setState(() => _arbiterWarning = decision.message);
-          widget.onNotice(decision.message);
+          widget.onError(decision.message);
           return;
         }
         widget.onNotice('Generating image via $modelId ($w×$h)...');
@@ -391,7 +424,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
         final decision = await widget.arbiter.ensureReadyForComfyUi(jobLabel: 'Qwen-Image 2.1 Omni');
         if (!decision.allowed) {
           setState(() => _arbiterWarning = decision.message);
-          widget.onNotice(decision.message);
+          widget.onError(decision.message);
           return;
         }
         String? uploadedRef;
@@ -426,7 +459,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
         }
       }
     } catch (e) {
-      widget.onNotice('Image generation failed: $e');
+      _reportStudioError('Image generation failed: ${_cleanError(e)}');
     } finally {
       if (mounted) setState(() => _imgGenerating = false);
     }
@@ -441,7 +474,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     final visual = _vidVisualCtrl.text.trim();
     final hasStyle = _videoStyleId != 'none' && _vidStylePromptCtrl.text.trim().isNotEmpty;
     if (visual.isEmpty && !hasStyle) {
-      widget.onNotice('Enter a scene prompt or pick a video style preset first');
+      widget.onError('Enter a scene prompt or pick a video style preset first');
       return;
     }
 
@@ -456,6 +489,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
     setState(() {
       _vidGenerating = true;
       _arbiterWarning = null;
+      _lastStudioError = null;
     });
 
     try {
@@ -467,7 +501,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
       final decision = await widget.arbiter.ensureReadyForComfyUi(jobLabel: jobName);
       if (!decision.allowed) {
         setState(() => _arbiterWarning = decision.message);
-        widget.onNotice(decision.message);
+        widget.onError(decision.message);
         return;
       }
 
@@ -524,14 +558,14 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
       if (outputs.isNotEmpty) {
         final first = outputs.first;
         final fullPath = first.subfolder.isNotEmpty
-            ? p.join(r'D:\AI\ComfyUI\output', first.subfolder, first.filename)
-            : p.join(r'D:\AI\ComfyUI\output', first.filename);
+            ? p.join(LocalAiPaths.comfyOutputDir, first.subfolder, first.filename)
+            : p.join(LocalAiPaths.comfyOutputDir, first.filename);
         if (mounted) setState(() => _lastGeneratedVideoPath = fullPath);
         widget.onMediaGenerated();
         widget.onNotice('Video finished -> ${first.filename}');
       }
     } catch (e) {
-      widget.onNotice('Video generation failed: $e');
+      _reportStudioError('Video generation failed: ${_cleanError(e)}');
     } finally {
       if (mounted) setState(() => _vidGenerating = false);
     }
@@ -539,7 +573,7 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
 
   void _openPathInSystemPlayer(String path) {
     if (!WindowsShell.open(path)) {
-      widget.onNotice('Could not open file in system player: $path');
+      widget.onError('Could not open file in system player: $path');
     }
   }
 
@@ -604,6 +638,41 @@ class _QuickStudioTabState extends State<QuickStudioTab> {
                   visualDensity: VisualDensity.compact,
                   onPressed: () => setState(() => _arbiterWarning = null),
                   icon: const Icon(Icons.close, size: 16, color: AppColors.amber),
+                ),
+              ],
+            ),
+          ),
+        if (_lastStudioError != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+            decoration: const BoxDecoration(
+              color: AppColors.redBg,
+              border: Border(bottom: BorderSide(color: AppColors.red)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline, color: AppColors.red, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SelectableText(
+                    _lastStudioError!,
+                    style: const TextStyle(color: AppColors.red, fontSize: 12, fontWeight: FontWeight.w500),
+                  ),
+                ),
+                if (widget.onOpenLogs != null) ...[
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: AppColors.red),
+                    onPressed: widget.onOpenLogs,
+                    icon: const Icon(Icons.terminal, size: 15),
+                    label: const Text('Inspect in Monitor Logs'),
+                  ),
+                ],
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => _lastStudioError = null),
+                  icon: const Icon(Icons.close, size: 16, color: AppColors.red),
                 ),
               ],
             ),

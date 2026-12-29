@@ -7,12 +7,14 @@ import 'package:path/path.dart' as p;
 import 'package:vramdeck/models.dart';
 import 'package:vramdeck/parsers.dart';
 import 'package:vramdeck/services/comfy_workflows.dart';
+import 'package:vramdeck/services/comfyui_adapter.dart';
 import 'package:vramdeck/services/gguf_parser.dart';
 import 'package:vramdeck/services/harness_sync_service.dart';
 import 'package:vramdeck/services/png_metadata_parser.dart';
 import 'package:vramdeck/services/vram_arbiter.dart';
 import 'package:vramdeck/services/windows_shell_ffi.dart';
 import 'package:vramdeck/services/windows_telemetry_ffi.dart';
+import 'package:vramdeck/v3_controller.dart';
 
 class _FakeLlamaPort implements LlamaSwapArbiterPort {
   List<String> running;
@@ -509,6 +511,92 @@ allowlist_extra = ["dotnet", "grep"]
 
       final multiBuf = 'D:\\img\x00b.png\x00a.png\x00\x00'.codeUnits;
       expect(WindowsShell.parseOpenFileNameBuffer(multiBuf), [r'D:\img\b.png', r'D:\img\a.png']);
+    });
+  });
+
+  group('ComfyUI Execution Error Parsing & Controller Error Logging', () {
+    test('parseExecutionError extracts clean summary and OOM details without tensor dumps', () {
+      final status = <String, dynamic>{
+        'status_str': 'error',
+        'completed': false,
+        'messages': [
+          ['execution_start', {'prompt_id': 'p-123'}],
+          ['execution_cached', {'nodes': ['1', '2']}],
+          [
+            'execution_error',
+            {
+              'prompt_id': 'p-123',
+              'node_id': '9',
+              'node_type': 'KSamplerAdvanced',
+              'exception_type': 'torch.OutOfMemoryError',
+              'exception_message':
+                  'Allocation on device 0 would exceed allowed memory. (out of memory)\n'
+                  'Currently allocated     : 13.08 GiB\n'
+                  'Requested               : 2.45 GiB\n'
+                  'Device limit            : 15.99 GiB\n',
+              'traceback': [
+                '  File "execution.py", line 500, in execute\n',
+                '  File "samplers.py", line 912, in sample\n',
+                '  File "functional.py", line 3012, in rms_norm\n    return torch.rms_norm(input)\n',
+              ],
+              'current_inputs': {'latent_image': ['tensor([[[0., 0., 0., 0.]]])']},
+            },
+          ],
+        ],
+      };
+
+      final parsed = ComfyUiAdapter.parseExecutionError(status, promptId: 'p-123');
+      expect(parsed.promptId, 'p-123');
+      expect(parsed.nodeId, '9');
+      expect(parsed.nodeType, 'KSamplerAdvanced');
+      expect(parsed.exceptionType, 'torch.OutOfMemoryError');
+      expect(
+        parsed.summary,
+        'ComfyUI KSamplerAdvanced (#9) failed — torch.OutOfMemoryError: Allocation on device 0 would exceed allowed memory. (out of memory)',
+      );
+      expect(parsed.summary, isNot(contains('tensor(')));
+
+      final lines = parsed.toLogLines(maxTracebackFrames: 2);
+      expect(lines.first, contains('[ERROR] ComfyUI KSamplerAdvanced (#9) failed'));
+      expect(lines.first, contains('[prompt p-123]'));
+      expect(lines.any((l) => l.contains('Currently allocated     : 13.08 GiB')), isTrue);
+      expect(lines.any((l) => l.contains('Requested               : 2.45 GiB')), isTrue);
+      expect(lines.any((l) => l.contains('Traceback (last 2 of 3 frames):')), isTrue);
+      expect(lines.any((l) => l.contains('rms_norm')), isTrue);
+    });
+
+    test('parseExecutionError handles direct WebSocket execution_error payloads', () {
+      final wsData = <String, dynamic>{
+        'prompt_id': 'ws-42',
+        'node_id': '4',
+        'node_type': 'LTXV25KSampler',
+        'exception_type': 'RuntimeError',
+        'exception_message': 'CUDA error: invalid configuration argument',
+      };
+      final parsed = ComfyUiAdapter.parseExecutionError(wsData);
+      expect(parsed.summary, 'ComfyUI LTXV25KSampler (#4) failed — RuntimeError: CUDA error: invalid configuration argument');
+    });
+
+    test('ControlPlaneController.setError records red error state and appends to unified logs', () {
+      final ctrl = ControlPlaneController();
+      try {
+        ctrl.setNotice('Queued video');
+        expect(ctrl.notice, 'Queued video');
+        expect(ctrl.lastError, isEmpty);
+
+        ctrl.setError('Video generation failed: OutOfMemoryError');
+        expect(ctrl.lastError, 'Video generation failed: OutOfMemoryError');
+        expect(ctrl.notice, isEmpty);
+        expect(ctrl.logs, isNotEmpty);
+        expect(ctrl.logs.last.source, 'system');
+        expect(ctrl.logs.last.line, '[ERROR] Video generation failed: OutOfMemoryError');
+
+        ctrl.clearError();
+        expect(ctrl.lastError, isEmpty);
+        expect(ctrl.logs.last.line, '[ERROR] Video generation failed: OutOfMemoryError');
+      } finally {
+        ctrl.dispose();
+      }
     });
   });
 

@@ -472,7 +472,7 @@ class _MonitorTabState extends State<MonitorTab> {
                     ],
                   ),
                 ),
-                for (final src in const ['all', 'llama-swap', 'comfyui', 'arbiter'])
+                for (final src in const ['all', 'llama-swap', 'comfyui', 'arbiter', 'system'])
                   ChoiceChip(
                     label: Text(src),
                     selected: _logSourceFilter == src,
@@ -505,7 +505,7 @@ class _MonitorTabState extends State<MonitorTab> {
             if (_logsExpanded) ...[
               const SizedBox(height: 10),
               Container(
-                height: 220,
+                height: 260,
                 decoration: BoxDecoration(
                   color: AppColors.consoleBg,
                   borderRadius: BorderRadius.circular(8),
@@ -513,31 +513,39 @@ class _MonitorTabState extends State<MonitorTab> {
                 ),
                 child: filtered.isEmpty
                     ? const Center(child: Text('Waiting for live log events...', style: TextStyle(color: AppColors.muted)))
-                    : ListView.builder(
-                        padding: const EdgeInsets.all(10),
-                        itemCount: filtered.length,
-                        itemBuilder: (_, idx) {
-                          final entry = filtered[_followLogs ? filtered.length - 1 - idx : idx];
-                          var col = AppColors.muted;
-                          if (entry.line.contains('ERROR') || entry.line.contains('FATAL')) {
-                            col = AppColors.red;
-                          } else if (entry.line.contains('WARN')) {
-                            col = AppColors.amber;
-                          } else if (entry.source == 'arbiter') {
-                            col = AppColors.accent;
-                          } else if (entry.source == 'comfyui') {
-                            col = AppColors.blue;
-                          } else {
-                            col = const Color(0xFFC2CCDE);
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 1),
-                            child: Text(
-                              '[${entry.source}] ${entry.line}',
-                              style: TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: col),
-                            ),
-                          );
-                        },
+                    : SelectionArea(
+                        child: ListView.builder(
+                          padding: const EdgeInsets.all(10),
+                          itemCount: filtered.length,
+                          itemBuilder: (_, idx) {
+                            final entry = filtered[_followLogs ? filtered.length - 1 - idx : idx];
+                            final line = entry.line;
+                            var col = AppColors.muted;
+                            if (line.contains('ERROR') ||
+                                line.contains('FATAL') ||
+                                line.contains('OutOfMemoryError') ||
+                                line.contains('CUDA out of memory') ||
+                                line.contains('Traceback') ||
+                                line.contains('Exception:')) {
+                              col = AppColors.red;
+                            } else if (line.contains('WARN')) {
+                              col = AppColors.amber;
+                            } else if (entry.source == 'arbiter') {
+                              col = AppColors.accent;
+                            } else if (entry.source == 'comfyui') {
+                              col = AppColors.blue;
+                            } else {
+                              col = const Color(0xFFC2CCDE);
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 1),
+                              child: Text(
+                                '[${entry.source}] $line',
+                                style: TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: col),
+                              ),
+                            );
+                          },
+                        ),
                       ),
               ),
             ],

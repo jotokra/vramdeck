@@ -137,6 +137,7 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
             onUnloadComfyUi: _ctrl.unloadComfyUi,
             onRescanInventory: _ctrl.rescanInventory,
             onNotice: _ctrl.setNotice,
+            onError: _ctrl.setError,
             onAwaitLlamaSwapHotReload: _ctrl.awaitLlamaSwapHotReload,
           ),
           QuickStudioTab(
@@ -149,6 +150,8 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
             arbiter: _ctrl.arbiter,
             comfyProgress: _ctrl.comfyUi.progress,
             onNotice: _ctrl.setNotice,
+            onError: _ctrl.setError,
+            onOpenLogs: () => _ctrl.setTab(0),
             onMediaGenerated: _ctrl.onMediaGenerated,
             onSendToVideoI2v: _ctrl.sendToVideoI2v,
             onSendToImageEdit: _ctrl.sendToImageEdit,
@@ -158,12 +161,15 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
             onSendToImageEdit: _ctrl.sendToImageEdit,
             onSendToVideoI2v: _ctrl.sendToVideoI2v,
             onNotice: _ctrl.setNotice,
+            onError: _ctrl.setError,
           ),
         ];
 
-        final footerMsg = _ctrl.arbiter.statusDetail.isNotEmpty
+        final hasArbiterStatus = _ctrl.arbiter.statusDetail.isNotEmpty;
+        final hasError = !hasArbiterStatus && _ctrl.lastError.isNotEmpty;
+        final footerMsg = hasArbiterStatus
             ? _ctrl.arbiter.statusDetail
-            : _ctrl.lastError.isNotEmpty
+            : hasError
                 ? _ctrl.lastError
                 : _ctrl.notice.isNotEmpty
                     ? _ctrl.notice
@@ -212,19 +218,65 @@ class _ControlPlaneShellState extends State<ControlPlaneShell> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-                decoration: const BoxDecoration(
-                  color: AppColors.panel,
-                  border: Border(top: BorderSide(color: AppColors.border)),
-                ),
-                child: Text(
-                  footerMsg,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: _ctrl.lastError.isNotEmpty
-                        ? AppColors.red
-                        : (_ctrl.notice.isNotEmpty ? AppColors.green : AppColors.muted),
+                decoration: BoxDecoration(
+                  color: hasError ? AppColors.redBg.withAlpha(110) : AppColors.panel,
+                  border: Border(
+                    top: BorderSide(color: hasError ? AppColors.red.withAlpha(140) : AppColors.border),
                   ),
-                  overflow: TextOverflow.ellipsis,
+                ),
+                child: Row(
+                  children: [
+                    if (hasError) ...[
+                      const Icon(Icons.error_outline, size: 15, color: AppColors.red),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        footerMsg,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: hasArbiterStatus
+                              ? AppColors.amber
+                              : hasError
+                                  ? AppColors.red
+                                  : (_ctrl.notice.isNotEmpty ? AppColors.green : AppColors.muted),
+                          fontWeight: hasError ? FontWeight.w500 : FontWeight.normal,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (hasError && _ctrl.activeTab != 0) ...[
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: () => _ctrl.setTab(0),
+                        borderRadius: BorderRadius.circular(4),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Text(
+                            'View Logs',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.red,
+                              fontWeight: FontWeight.w600,
+                              decoration: TextDecoration.underline,
+                              decorationColor: AppColors.red,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (hasError) ...[
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: _ctrl.clearError,
+                        borderRadius: BorderRadius.circular(4),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.close, size: 14, color: AppColors.red),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],

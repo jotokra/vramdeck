@@ -66,6 +66,7 @@ class ControlPlaneController extends ChangeNotifier {
   int galleryRefreshToken = 0;
 
   static const int _maxHistory = 60;
+  static const int _maxLogs = 1200;
 
   /// Rolling 60-second window of native hardware telemetry samples.
   final List<NativeTelemetrySample> telemetryHistory = [];
@@ -212,13 +213,13 @@ class ControlPlaneController extends ChangeNotifier {
     );
   }
 
-  void _appendLog(LogEntry entry) {
+  void _appendLog(LogEntry entry, {bool notify = true}) {
     if (_disposed) return;
     logs.add(entry);
-    if (logs.length > 600) {
-      logs.removeRange(0, logs.length - 600);
+    if (logs.length > _maxLogs) {
+      logs.removeRange(0, logs.length - _maxLogs);
     }
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   /// Switches the active top-level navigation tab to [idx].
@@ -240,9 +241,22 @@ class ControlPlaneController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Records an error [msg] displayed prominently in the footer status bar.
-  void setError(String msg) {
+  /// Records an error [msg] displayed prominently in red in the footer status
+  /// bar and appends a corresponding `[ERROR]` entry to [logs] under [source].
+  void setError(String msg, {String source = 'system'}) {
     lastError = msg;
+    notice = '';
+    _appendLog(
+      LogEntry(timestamp: DateTime.now(), source: source, line: '[ERROR] $msg'),
+      notify: false,
+    );
+    notifyListeners();
+  }
+
+  /// Dismisses the active [lastError] banner from the bottom status footer.
+  void clearError() {
+    if (lastError.isEmpty) return;
+    lastError = '';
     notifyListeners();
   }
 
@@ -388,7 +402,7 @@ class ControlPlaneController extends ChangeNotifier {
     try {
       inventory = await inventoryService.scan();
     } catch (e) {
-      lastError = 'Inventory scan failed: $e';
+      setError('Inventory scan failed: $e');
     } finally {
       scanningInventory = false;
       if (!_disposed) notifyListeners();

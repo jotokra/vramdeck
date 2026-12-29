@@ -73,6 +73,9 @@ class ModelsBackendsTab extends StatefulWidget {
   /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
 
+  /// Callback reporting errors in red in the footer and appending them to Monitor logs.
+  final void Function(String error) onError;
+
   /// Callback waiting for `llama-swap` SSE confirmation after saving YAML.
   final Future<bool> Function() onAwaitLlamaSwapHotReload;
 
@@ -96,6 +99,7 @@ class ModelsBackendsTab extends StatefulWidget {
     required this.onUnloadComfyUi,
     required this.onRescanInventory,
     required this.onNotice,
+    required this.onError,
     required this.onAwaitLlamaSwapHotReload,
   });
 
@@ -232,7 +236,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
   Future<void> _previewAndSaveYamlPreset() async {
     final id = _idCtrl.text.trim();
     if (id.isEmpty) {
-      widget.onNotice('Preset ID cannot be empty');
+      widget.onError('Preset ID cannot be empty');
       return;
     }
     final f = File(widget.yamlPath);
@@ -301,7 +305,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
       }
       widget.onNotice('Synced $count harness config(s) with timestamped .bak backups');
     } catch (e) {
-      widget.onNotice('Harness sync failed: $e');
+      widget.onError('Harness sync failed: $e');
     }
   }
 
@@ -492,7 +496,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
 
   void _openUrl(String url) {
     if (!WindowsShell.open(url)) {
-      widget.onNotice('Could not open URL: $url');
+      widget.onError('Could not open URL: $url');
     }
   }
 
@@ -509,7 +513,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
       if (!mounted) return;
       setState(() => _hfResults = results);
     } catch (e) {
-      widget.onNotice('HF Search error: $e');
+      widget.onError('HF Search error: $e');
     } finally {
       if (mounted) setState(() => _hfSearching = false);
     }
@@ -526,7 +530,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
       if (!mounted) return;
       setState(() => _hfRepoFiles = files);
     } catch (e) {
-      widget.onNotice('Could not list repo files: $e');
+      widget.onError('Could not list repo files: $e');
     } finally {
       if (mounted) setState(() => _hfLoadingFiles = false);
     }
@@ -534,7 +538,7 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
 
   Future<void> _downloadHfFile(HfRepoFile file) async {
     if (_activeDownload != null) {
-      widget.onNotice('A download is already in progress. Cancel it first.');
+      widget.onError('A download is already in progress. Cancel it first.');
       return;
     }
     final destDir = _hfService.resolveDestinationDir(_hfTargetCategory, _selectedHfRepo);
@@ -556,13 +560,13 @@ class _ModelsBackendsTabState extends State<ModelsBackendsTab> {
             widget.onNotice('Downloaded ${file.filename} -> ${prog.destPath}');
             widget.onRescanInventory();
           } else if (prog.status == 'error') {
-            widget.onNotice('Download failed: ${prog.message}');
+            widget.onError('Download failed: ${prog.message}');
           }
         },
       );
       if (mounted) setState(() => _activeDownload = handle);
     } catch (e) {
-      widget.onNotice('Download error: $e');
+      widget.onError('Download error: $e');
     }
   }
 

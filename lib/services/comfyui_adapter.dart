@@ -36,6 +36,90 @@ class ComfyPromptOutput {
   });
 }
 
+/// Structured execution error extracted from ComfyUI `/api/history/<id>`
+/// status messages or WebSocket `execution_error` events.
+class ComfyExecutionError {
+  /// Identifier of the ComfyUI prompt that failed, if available.
+  final String promptId;
+
+  /// Graph node ID where the exception occurred (for example, `9`).
+  final String nodeId;
+
+  /// ComfyUI node class name where the exception occurred (for example, `KSamplerAdvanced`).
+  final String nodeType;
+
+  /// Python exception class name (for example, `torch.OutOfMemoryError`).
+  final String exceptionType;
+
+  /// Full exception message emitted by ComfyUI or PyTorch.
+  final String exceptionMessage;
+
+  /// Stack frames reported in ComfyUI's `traceback` array.
+  final List<String> traceback;
+
+  /// Creates a [ComfyExecutionError].
+  const ComfyExecutionError({
+    this.promptId = '',
+    this.nodeId = '',
+    this.nodeType = '',
+    this.exceptionType = '',
+    this.exceptionMessage = '',
+    this.traceback = const [],
+  });
+
+  /// First non-empty line of [exceptionMessage], used for compact status summaries.
+  String get headline {
+    for (final line in exceptionMessage.replaceAll('\r\n', '\n').split('\n')) {
+      final t = line.trim();
+      if (t.isNotEmpty) return t;
+    }
+    return '';
+  }
+
+  /// Concise single-line error description suitable for UI banners and footers.
+  String get summary {
+    final nodePart = nodeType.isNotEmpty
+        ? (nodeId.isNotEmpty ? '$nodeType (#$nodeId)' : nodeType)
+        : (nodeId.isNotEmpty ? 'Node #$nodeId' : 'Execution');
+    final head = headline;
+    final detail = exceptionType.isNotEmpty && head.isNotEmpty
+        ? '$exceptionType: $head'
+        : (exceptionType.isNotEmpty ? exceptionType : (head.isNotEmpty ? head : 'Unknown error'));
+    return 'ComfyUI $nodePart failed — $detail';
+  }
+
+  /// Formats this error as structured `[ERROR]` log lines for the Monitor console,
+  /// including multi-line exception details and the tail of [traceback].
+  List<String> toLogLines({int maxTracebackFrames = 6}) {
+    final lines = <String>[
+      '[ERROR] $summary${promptId.isNotEmpty ? " [prompt $promptId]" : ""}',
+    ];
+    final msgLines = exceptionMessage
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map((l) => l.trimRight())
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    if (msgLines.length > 1) {
+      for (final extra in msgLines.skip(1)) {
+        lines.add('[ERROR]   $extra');
+      }
+    }
+    if (traceback.isNotEmpty) {
+      final start = traceback.length > maxTracebackFrames ? traceback.length - maxTracebackFrames : 0;
+      lines.add('[ERROR] Traceback (last ${traceback.length - start} of ${traceback.length} frames):');
+      for (final frame in traceback.skip(start)) {
+        for (final fl in frame.replaceAll('\r\n', '\n').split('\n')) {
+          if (fl.trim().isNotEmpty) {
+            lines.add('[ERROR]   ${fl.trimRight()}');
+          }
+        }
+      }
+    }
+    return lines;
+  }
+}
+
 /// First-class [AiBackendAdapter] attaching to a detached ComfyUI server.
 class ComfyUiAdapter extends AiBackendAdapter {
   /// Windowless VBScript launcher used to start ComfyUI detached.
@@ -46,6 +130,9 @@ class ComfyUiAdapter extends AiBackendAdapter {
 
   /// Primary ComfyUI stdout log file written by the background launcher.
   static String get logFilePath => LocalAiPaths.comfyLogPrimary;
+
+  /// Primary ComfyUI stderr log file written by the background launcher.
+  static String get errLogFilePath => LocalAiPaths.comfyErrLogPrimary;
 
   /// Fallback log file written directly by ComfyUI when launched interactively.
   static String get fallbackLogFilePath => LocalAiPaths.comfyLogFallback;
@@ -59,7 +146,8 @@ class ComfyUiAdapter extends AiBackendAdapter {
   bool _disposed = false;
   WebSocketChannel? _ws;
   Timer? _logTailTimer;
-  int _logFileOffset = 0;
+  final Map<String, int> _logOffsets = {};
+  final Set<String> _loggedErrorPromptIds = {};
   DateTime? _stepStartTime;
   int _lastStep = 0;
 
@@ -215,6 +303,70 @@ class ComfyUiAdapter extends AiBackendAdapter {
     return false;
   }
 
+  /// Extracts a structured [ComfyExecutionError] from either a ComfyUI
+  /// `/api/history/<id>` `status` map or a WebSocket `execution_error` payload.
+  ///
+  /// Deliberately omits huge `current_inputs` tensor dumps so error banners and
+  /// log lines remain concise and readable.
+  static ComfyExecutionError parseExecutionError(dynamic statusOrData, {String promptId = ''}) {
+    Map<String, dynamic>? errData;
+    if (statusOrData is Map<String, dynamic>) {
+      if (statusOrData.containsKey('exception_message') ||
+          statusOrData.containsKey('exception_type') ||
+          statusOrData.containsKey('node_type')) {
+        errData = statusOrData;
+      } else if (statusOrData['messages'] is List) {
+        for (final msg in statusOrData['messages'] as List) {
+          if (msg is List && msg.length >= 2 && msg[0] == 'execution_error' && msg[1] is Map) {
+            errData = Map<String, dynamic>.from(msg[1] as Map);
+            break;
+          }
+        }
+      }
+    }
+
+    if (errData != null) {
+      final tb = <String>[];
+      if (errData['traceback'] is List) {
+        for (final frame in errData['traceback'] as List) {
+          if (frame != null) tb.add(frame.toString());
+        }
+      }
+      final pid = errData['prompt_id']?.toString() ?? promptId;
+      return ComfyExecutionError(
+        promptId: pid.isNotEmpty ? pid : promptId,
+        nodeId: errData['node_id']?.toString() ?? '',
+        nodeType: errData['node_type']?.toString() ?? '',
+        exceptionType: errData['exception_type']?.toString() ?? '',
+        exceptionMessage: errData['exception_message']?.toString() ?? '',
+        traceback: tb,
+      );
+    }
+
+    final fallback = statusOrData?.toString() ?? 'Unknown ComfyUI execution error';
+    final truncated = fallback.length > 320 ? '${fallback.substring(0, 320)}...' : fallback;
+    return ComfyExecutionError(promptId: promptId, exceptionMessage: truncated);
+  }
+
+  void _emitLog(String line) {
+    if (!_logCtrl.isClosed) {
+      _logCtrl.add(LogEntry(timestamp: DateTime.now(), source: 'comfyui', line: line));
+    }
+  }
+
+  void _emitExecutionError(ComfyExecutionError err) {
+    if (err.promptId.isNotEmpty) {
+      if (_loggedErrorPromptIds.contains(err.promptId)) return;
+      _loggedErrorPromptIds.add(err.promptId);
+      if (_loggedErrorPromptIds.length > 32) {
+        _loggedErrorPromptIds.remove(_loggedErrorPromptIds.first);
+      }
+    }
+    for (final line in err.toLogLines()) {
+      _emitLog(line);
+    }
+  }
+
   @override
   Future<void> unloadAll() async {
     final resp = await _http
@@ -225,7 +377,9 @@ class ComfyUiAdapter extends AiBackendAdapter {
         )
         .timeout(const Duration(seconds: 15));
     if (resp.statusCode >= 400) {
-      throw Exception('ComfyUI /api/free failed (HTTP ${resp.statusCode})');
+      final msg = 'ComfyUI /api/free failed (HTTP ${resp.statusCode})';
+      _emitLog('[ERROR] $msg');
+      throw Exception(msg);
     }
     await pollState();
   }
@@ -251,12 +405,16 @@ class ComfyUiAdapter extends AiBackendAdapter {
         )
         .timeout(const Duration(seconds: 15));
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('ComfyUI /api/prompt rejected (HTTP ${resp.statusCode}): ${resp.body}');
+      final msg = 'ComfyUI /api/prompt rejected (HTTP ${resp.statusCode}): ${resp.body}';
+      _emitLog('[ERROR] $msg');
+      throw Exception(msg);
     }
     final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
     final promptId = decoded['prompt_id'];
     if (promptId is! String || promptId.isEmpty) {
-      throw Exception('ComfyUI did not return prompt_id: ${resp.body}');
+      final msg = 'ComfyUI did not return prompt_id: ${resp.body}';
+      _emitLog('[ERROR] $msg');
+      throw Exception(msg);
     }
     _progress = ComfyExecutionProgress(
       running: true,
@@ -276,12 +434,16 @@ class ComfyUiAdapter extends AiBackendAdapter {
     final streamed = await req.send().timeout(const Duration(seconds: 30));
     final resp = await http.Response.fromStream(streamed);
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('Image upload failed (HTTP ${resp.statusCode}): ${resp.body}');
+      final msg = 'Image upload failed (HTTP ${resp.statusCode}): ${resp.body}';
+      _emitLog('[ERROR] $msg');
+      throw Exception(msg);
     }
     final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
     final name = decoded['name'];
     if (name is! String || name.isEmpty) {
-      throw Exception('Upload succeeded but returned no filename');
+      const msg = 'Upload succeeded but returned no filename';
+      _emitLog('[ERROR] $msg');
+      throw Exception(msg);
     }
     return name;
   }
@@ -306,7 +468,9 @@ class ComfyUiAdapter extends AiBackendAdapter {
           final entry = decoded[promptId] as Map<String, dynamic>;
           final status = entry['status'];
           if (status is Map<String, dynamic> && status['status_str'] == 'error') {
-            throw Exception('ComfyUI execution error: ${jsonEncode(status['messages'] ?? status)}');
+            final err = parseExecutionError(status, promptId: promptId);
+            _emitExecutionError(err);
+            throw Exception(err.summary);
           }
           final outputs = entry['outputs'];
           if (outputs is Map<String, dynamic>) {
@@ -461,9 +625,30 @@ class ComfyUiAdapter extends AiBackendAdapter {
         final pid = data['prompt_id']?.toString() ?? '';
         _stepStartTime = DateTime.now();
         _lastStep = 0;
-        if (!_logCtrl.isClosed) {
-          _logCtrl.add(LogEntry(timestamp: DateTime.now(), source: 'comfyui', line: '[INFO] Executing prompt $pid'));
-        }
+        _emitLog('[INFO] Executing prompt $pid');
+      } else if (type == 'execution_error') {
+        _stepStartTime = null;
+        _progress = ComfyExecutionProgress(
+          running: false,
+          queueRunningCount: 0,
+          queuePendingCount: _progress.queuePendingCount,
+          previewBytes: _progress.previewBytes,
+        );
+        if (!_progressCtrl.isClosed) _progressCtrl.add(_progress);
+        _emitExecutionError(parseExecutionError(data));
+        pollState();
+      } else if (type == 'execution_interrupted') {
+        final pid = data['prompt_id']?.toString() ?? _progress.activePromptId;
+        _stepStartTime = null;
+        _progress = ComfyExecutionProgress(
+          running: false,
+          queueRunningCount: 0,
+          queuePendingCount: _progress.queuePendingCount,
+          previewBytes: _progress.previewBytes,
+        );
+        if (!_progressCtrl.isClosed) _progressCtrl.add(_progress);
+        _emitLog('[WARN] Prompt $pid interrupted');
+        pollState();
       }
     } catch (_) {}
   }
@@ -490,51 +675,60 @@ class ComfyUiAdapter extends AiBackendAdapter {
     }
   }
 
-  File _resolveLogFile() {
-    final primary = File(logFilePath);
-    if (primary.existsSync()) return primary;
-    return File(fallbackLogFilePath);
+  List<File> _resolveLogFiles() {
+    // start-comfyui-bg.ps1 redirects stdout to comfyui.log and stderr (where
+    // Python logging, OOM reports, and tracebacks write) to comfyui.err.log.
+    final primaryStdout = File(logFilePath);
+    final primaryStderr = File(errLogFilePath);
+    final active = <File>[
+      if (primaryStdout.existsSync()) primaryStdout,
+      if (primaryStderr.existsSync()) primaryStderr,
+    ];
+    if (active.isNotEmpty) return active;
+
+    final fallback = File(fallbackLogFilePath);
+    return fallback.existsSync() ? [fallback] : const [];
+  }
+
+  void _readLogFileDelta(File file, {required bool initial}) {
+    if (_disposed || !file.existsSync()) return;
+    try {
+      final path = file.path;
+      final len = file.lengthSync();
+      var offset = _logOffsets[path];
+      if (offset == null) {
+        offset = initial && len > 16384 ? len - 16384 : 0;
+      } else if (len < offset) {
+        offset = 0;
+      }
+      if (len == offset) {
+        _logOffsets[path] = len;
+        return;
+      }
+      final raf = file.openSync();
+      raf.setPositionSync(offset);
+      final chunk = raf.readSync(len - offset);
+      raf.closeSync();
+      _logOffsets[path] = len;
+      final text = utf8.decode(chunk, allowMalformed: true);
+      for (final l in text.replaceAll('\r\n', '\n').split('\n')) {
+        if (l.trim().isNotEmpty) {
+          _emitLog(l);
+        }
+      }
+    } catch (_) {}
   }
 
   void _startLogTail() {
-    var file = _resolveLogFile();
-    if (file.existsSync()) {
-      try {
-        final len = file.lengthSync();
-        final start = len > 16384 ? len - 16384 : 0;
-        final raf = file.openSync();
-        raf.setPositionSync(start);
-        final chunk = raf.readSync(len - start);
-        raf.closeSync();
-        _logFileOffset = len;
-        final text = utf8.decode(chunk, allowMalformed: true);
-        for (final l in text.replaceAll('\r\n', '\n').split('\n')) {
-          if (l.trim().isNotEmpty && !_logCtrl.isClosed) {
-            _logCtrl.add(LogEntry(timestamp: DateTime.now(), source: 'comfyui', line: l));
-          }
-        }
-      } catch (_) {}
+    for (final file in _resolveLogFiles()) {
+      _readLogFileDelta(file, initial: true);
     }
 
     _logTailTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      file = _resolveLogFile();
-      if (_disposed || !file.existsSync()) return;
-      try {
-        final len = file.lengthSync();
-        if (len < _logFileOffset) _logFileOffset = 0;
-        if (len == _logFileOffset) return;
-        final raf = file.openSync();
-        raf.setPositionSync(_logFileOffset);
-        final chunk = raf.readSync(len - _logFileOffset);
-        raf.closeSync();
-        _logFileOffset = len;
-        final text = utf8.decode(chunk, allowMalformed: true);
-        for (final l in text.replaceAll('\r\n', '\n').split('\n')) {
-          if (l.trim().isNotEmpty && !_logCtrl.isClosed) {
-            _logCtrl.add(LogEntry(timestamp: DateTime.now(), source: 'comfyui', line: l));
-          }
-        }
-      } catch (_) {}
+      if (_disposed) return;
+      for (final file in _resolveLogFiles()) {
+        _readLogFileDelta(file, initial: false);
+      }
     });
   }
 

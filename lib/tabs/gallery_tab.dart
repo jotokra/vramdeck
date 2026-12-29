@@ -62,6 +62,9 @@ class GalleryTab extends StatefulWidget {
   /// Callback emitting short status notices to the application footer.
   final void Function(String notice) onNotice;
 
+  /// Callback reporting errors in red in the footer and appending them to Monitor logs.
+  final void Function(String error) onError;
+
   /// Creates the [GalleryTab].
   const GalleryTab({
     super.key,
@@ -69,6 +72,7 @@ class GalleryTab extends StatefulWidget {
     required this.onSendToImageEdit,
     required this.onSendToVideoI2v,
     required this.onNotice,
+    required this.onError,
   });
 
   @override
@@ -163,13 +167,13 @@ class _GalleryTabState extends State<GalleryTab> {
 
   void _openInSystemPlayer(String path) {
     if (!WindowsShell.open(path)) {
-      widget.onNotice('Could not open file in system player: $path');
+      widget.onError('Could not open file in system player: $path');
     }
   }
 
   void _revealInExplorer(String path) {
     if (!WindowsShell.revealInExplorer(path)) {
-      widget.onNotice('Could not open Explorer for: $path');
+      widget.onError('Could not open Explorer for: $path');
     }
   }
 
